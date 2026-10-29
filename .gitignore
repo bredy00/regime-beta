@@ -11,8 +11,9 @@ dist/
 .ruff_cache/
 .ipynb_checkpoints/
 
-# Data: downloaded and processed, never committed (SPEC 3.5)
-data/
+# Data: downloaded and processed, never committed (SPEC 3.5). The leading slash
+# keeps the rule off the package src/regime_beta/data/.
+/data/
 
 # Scratch
 scratch/
