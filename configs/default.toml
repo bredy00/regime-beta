@@ -1,0 +1,130 @@
+# Stage 1 default experiment: the pre-registered analysis (docs/SPEC.md, version 7).
+# Values are locked by prereg.lock once the pre-registration is tagged (SPEC 9.9).
+# Paths are relative to the repository root. Override files start with: extends = "default.toml"
+# Tables merge recursively; arrays and scalars replace.
+
+[experiment]
+name = "default"                  # results go to results/<name>/, figures to figures/<name>/
+
+[data]
+tickers = ["XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"]
+start = 2018-10-01                # first return; XLK and XLY were rebuilt on 2018-09-21 (SPEC 3.1)
+end = 2026-08-31                  # fixed in advance; fetch fails if a source stops earlier (SPEC 3.1, 3.4)
+test_start = 2025-01-02           # first day of the test split (SPEC 3.2)
+french_url = "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/F-F_Research_Data_5_Factors_2x3_daily_CSV.zip"
+factors = ["Mkt-RF", "SMB", "HML", "RMW", "CMA"]   # Mkt-RF must come first
+raw_dir = "data/raw"              # raw downloads, shared by every experiment; their vintage is locked (SPEC 3.5, 9.9)
+processed_dir = "data/processed"  # each experiment's panel goes to data/processed/<name>/ (SPEC 3.3)
+
+[data.qa]                         # SPEC 3.4
+min_coverage = 0.95               # share of factor dates each ticker must cover (FAIL)
+rf_range = [-0.01, 0.1]           # allowed daily RF in percent (FAIL)
+alignment_margin = 0.5            # lag-0 correlation must beat lags -1 and +1 by this much (FAIL)
+max_abs_return = 15.0             # percent; larger daily moves are listed, not removed (WARN)
+max_zero_run = 3                  # this many consecutive zero returns is listed as stale (WARN)
+min_train_days = 1000             # fewer train days fails the split check (FAIL)
+min_test_days = 250               # fewer test days fails the split check (FAIL)
+end_gap_days = 7                  # the last panel date must lie at most this many days before data.end (FAIL)
+
+[model]                           # SPEC 4
+k_values = [1, 2, 3, 4]
+scale_links = ["independent", "shared"]   # candidate latent-scale structures, selected with K (SPEC 4.3, 8.1)
+factor_block = true               # true: regimes are market states; false: beta-only regimes
+residual_cov = "full"             # "full" or "diag"
+tails = "t"                       # "t" or "gaussian"
+nu_bounds = [2.01, 200.0]
+nu_init = 10.0
+ridge = 0.001                     # lambda in %^2 (SPEC 4.4)
+cov_prior_days = 0.0              # m: shrinkage toward the K = 1 scale, in effective days; 0 = off
+dynamics = "static"               # Stage 1 supports only "static"
+
+[estimation]                      # SPEC 6
+n_short = 64                      # small-EM candidates: 2 volatility + (K - 1) split + random (SPEC 6.3)
+short_iter = 25
+n_long = 8                        # every long run is polished; degenerate fits are dropped before ranking
+init_persistence = 0.98
+em_tol = 1e-10                    # relative change of the penalised objective ending a long EM run
+em_max_iter = 5000
+min_occupancy = 30.0              # effective days per regime below which a fit is degenerate
+max_condition = 1e10              # scale matrices above this condition number make a fit degenerate
+polish_gtol = 1e-9
+polish_max_iter = 5000
+newton_max_steps = 5
+newton_gtol = 1e-9                # Newton stops once the largest gradient entry is below this
+grad_tol = 1e-6                   # certificate: largest absolute gradient entry, nats per unit
+info_max_condition = 1e10         # certificate: condition number of the information matrix
+min_transition_count = 1.0        # off-diagonal transitions with fewer expected moves are fixed
+bound_margin = 1e-3               # nu within this of a bound is fixed just inside it
+distinct_tol = 0.01               # nats; polished optima closer than this are the same optimum
+min_best_hits = 3                 # long runs at the best optimum for a reliable fit; else one escalation round
+competitive_window = 5.0          # nats; optima this close to the best must give the same contrasts (SPEC 6.3)
+seed = 20261021
+
+[inference]                       # SPEC 7
+observed_information = true
+robust = true                     # robust standard errors from per-day influence series (SPEC 7.2)
+robust_terms = "auto"             # EWC cosine terms: floor(0.4 T^(2/3)), with Student-t critical values
+n_boot = 1999
+boot_polish = false
+boot_models = "analysis"          # "analysis" (the RQ1 model M_A, SPEC 8.1) or model ids such as ["k3_shared"]
+max_excluded_share = 0.05
+alignment = "posterior"           # "posterior" (overlap of smoothed probabilities) or "parameters"
+
+[evaluation]                      # SPEC 8
+selection_rule = "bic"            # pre-registered; do not change for the default experiment
+min_regimes = 3                   # RQ1 and RQ3 use at least this many regimes; BIC may add more, never fewer (SPEC 8.1)
+rolling_window = 126              # trading days, rolling OLS forecaster and loading
+refit_every = 63                  # rolling-origin refit spacing in trading days
+rolling_restarts = 4
+ewc_terms = "auto"                # cosine terms of the EWC long-run variance: floor(0.4 n^(2/3))
+sb_resamples = 9999               # stationary-bootstrap resamples for the forecast comparison
+sb_mean_block = "auto"            # mean block length: ceil(n^(1/3))
+influence_days = 5                # largest |score difference| days reported as an influence check
+primary_family = ["XLU", "XLP", "XLV"]
+alpha = 0.05                      # Holm, primary family
+fdr_q = 0.10                      # Benjamini-Hochberg, secondary family
+sesoi = 0.10                      # smallest beta difference of interest (equivalence tests, SPEC 8.8)
+calibration_level = 0.98          # central predictive interval checked with Kupiec's test (SPEC 8.6)
+calibration_lags = 10             # Ljung-Box lags on squared PIT z-scores
+
+# Index composition events (SPEC 3.1, 8.9). Each listed sector gets one regression holding the
+# shifts of every event that lists it, with coefficients specific to the factor-only regimes.
+[[evaluation.composition_events]]
+name = "GICS 2023 reclassification"
+date = 2023-03-20                 # first trading day after the change, effective after the close on 2023-03-17
+tickers = ["XLF", "XLI", "XLK", "XLP", "XLY"]
+
+[[evaluation.composition_events]]
+name = "Select Sector capping rule"
+date = 2024-09-23                 # new capping mechanism, effective before the open
+tickers = ["XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"]
+
+# Episodes: every S&P 500 decline of 15% or more inside the window, from the day after the closing
+# high to the closing low, clipped to the sample (SPEC 8.9). The 2023 and early-2026 corrections
+# fell about 10% and are not episodes.
+[[evaluation.episodes]]
+name = "Q4 2018 sell-off"
+start = 2018-10-01                # closing high 2018-09-20 lies before the sample
+end = 2018-12-24
+
+[[evaluation.episodes]]
+name = "COVID crash"
+start = 2020-02-20
+end = 2020-03-23
+
+[[evaluation.episodes]]
+name = "2022 bear market"
+start = 2022-01-04
+end = 2022-10-12
+
+[[evaluation.episodes]]
+name = "2025 tariff drawdown"
+start = 2025-02-20
+end = 2025-04-08
+
+[report]
+model = "analysis"                # "analysis" (M_A) or a model id such as "k3_shared"
+highlight = ["XLK", "XLU", "XLE", "XLF"]
+results_dir = "results"
+figures_dir = "figures"
+dpi = 200

@@ -1,0 +1,36 @@
+# Smoke experiment for the offline end-to-end test (SPEC 11, T39). Not an analysis: tiny
+# settings so that fit, bootstrap, evaluate and report run on a synthetic panel in about a minute.
+# The test writes the synthetic panel to <processed_dir>/smoke/ in a temporary directory. The lock
+# never lists this experiment, so fit does not check its data vintage (SPEC 9.9).
+extends = "default.toml"
+
+[experiment]
+name = "smoke"
+
+[data]
+start = 2020-01-02
+end = 2021-06-30
+test_start = 2021-01-04
+
+[data.qa]
+min_train_days = 200
+min_test_days = 100
+
+[model]
+k_values = [1, 2]
+
+[estimation]
+n_short = 4
+short_iter = 5
+n_long = 2
+min_best_hits = 1                 # smoke only: every non-degenerate fit counts as reliable
+
+[inference]
+n_boot = 19
+
+[evaluation]
+min_regimes = 2                   # smoke fits K <= 2 only
+rolling_window = 60
+refit_every = 50
+rolling_restarts = 0
+sb_resamples = 199

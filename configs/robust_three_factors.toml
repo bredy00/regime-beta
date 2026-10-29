@@ -1,0 +1,9 @@
+# Robustness: three of the five factors. SMB and HML come from the five-factor file,
+# so they differ slightly from the three-factor file's (SPEC 9.7, 14).
+extends = "default.toml"
+
+[experiment]
+name = "robust_three_factors"
+
+[data]
+factors = ["Mkt-RF", "SMB", "HML"]

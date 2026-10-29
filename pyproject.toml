@@ -1,0 +1,45 @@
+[project]
+name = "regime-beta"
+version = "0.1.0"
+description = "Regime-switching Fama-French five-factor betas for US sector ETFs: a Student-t hidden Markov model with certified maximum likelihood and bootstrap inference"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Akın Kaan Akandere" }]
+requires-python = ">=3.12"
+dependencies = [
+    "jax>=0.12",
+    "matplotlib>=3.9",
+    "numpy>=2.0",
+    "pandas>=2.2",
+    "pyarrow>=17",
+    "requests>=2.32",
+    "scipy>=1.14",
+    "yfinance>=1.0",
+]
+
+[project.scripts]
+regime-beta = "regime_beta.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.8",
+]
+
+[build-system]
+requires = ["uv_build>=0.11,<0.12"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q -m 'not slow'"
+markers = ["slow: long statistical tests, run with `uv run pytest -m slow` before a release"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["*.md"]   # docs keep their hand-written code blocks
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "NPY", "SIM"]

@@ -1,0 +1,8 @@
+# Robustness: shrink each regime's scale matrices toward the K = 1 scale with the weight of 10 days (SPEC 4.4, 9.7).
+extends = "default.toml"
+
+[experiment]
+name = "robust_shrinkage"
+
+[model]
+cov_prior_days = 10.0

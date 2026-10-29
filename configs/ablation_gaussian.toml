@@ -1,0 +1,10 @@
+# Ablation: Gaussian instead of Student-t emissions (SPEC 4.2, 9.7).
+# A shared latent scale is defined only for t emissions, so only one structure is fitted.
+extends = "default.toml"
+
+[experiment]
+name = "ablation_gaussian"
+
+[model]
+tails = "gaussian"
+scale_links = ["independent"]

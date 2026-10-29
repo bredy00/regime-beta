@@ -1,0 +1,10 @@
+# Ablation: regimes from the factor-return relationship alone (SPEC 4.3, 9.7).
+# The shared latent scale needs the factor block, so only independent scales are fitted.
+extends = "default.toml"
+
+[experiment]
+name = "ablation_beta_only"
+
+[model]
+factor_block = false
+scale_links = ["independent"]

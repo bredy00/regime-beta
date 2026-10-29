@@ -1,0 +1,8 @@
+# Robustness: start after the Q4 2018 sell-off (SPEC 9.7).
+extends = "default.toml"
+
+[experiment]
+name = "robust_start_2019"
+
+[data]
+start = 2019-01-02

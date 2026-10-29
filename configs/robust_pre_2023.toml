@@ -1,0 +1,15 @@
+# Robustness: the sample before the 2023 GICS reclassification moved payment processors, payroll
+# firms and discount retailers between XLK, XLF, XLI, XLY and XLP (SPEC 3.1, 9.7). The test period
+# is the last year before the change, so RQ3 here concerns a different period from the default's.
+extends = "default.toml"
+
+[experiment]
+name = "robust_pre_2023"
+
+[data]
+end = 2023-03-17
+test_start = 2022-03-17
+
+[data.qa]
+min_train_days = 800
+min_test_days = 240
