@@ -150,7 +150,14 @@ def run_command(cfg: Config, args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 1
-        run.fetch(cfg, refresh=args.refresh, pinned=pinned)
+        try:
+            run.fetch(cfg, refresh=args.refresh, pinned=pinned)
+        except NotImplementedError:
+            raise
+        except (RuntimeError, OSError, ValueError) as exc:  # gates, downloads, missing files
+            message = f"fetch failed: {exc}"
+            print(message.encode("ascii", errors="replace").decode("ascii"), file=sys.stderr)
+            return 1
     if args.command in ("fit", "all"):
         unknown = sorted(set(args.models or ()) - set(cfg.model_ids()))
         if unknown:
