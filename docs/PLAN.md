@@ -24,7 +24,7 @@ Stop as well whenever a locked decision looks wrong (CLAUDE.md, rule 2), and at 
 
 - [x] **S0.1** Unzip, `git init`, commit the scaffold as it is.
 - [x] **S0.2** `uv sync` (installs the CPU build of JAX; on Windows this is a normal wheel), then `uv run pytest` and `uv run ruff check .`.
-- [ ] **S0.3** Create the GitHub repository, push, and check that CI passes.
+- [x] **S0.3** Create the GitHub repository, push, and check that CI passes.
 - [ ] **S0.4** Pre-register (SPEC 9.9):
   1. `uv run regime-beta prereg --init`;
   2. commit `prereg.lock`;
