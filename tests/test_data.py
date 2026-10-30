@@ -9,12 +9,14 @@ from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+import jax
 import numpy as np
 import pandas as pd
 import pytest
 import requests
 
 from regime_beta.config import DataConfig, QAConfig
+from regime_beta.core.keys import TEST, key_for
 from regime_beta.data import sources
 from regime_beta.data.french import (
     FRENCH_COLUMNS,
@@ -23,6 +25,7 @@ from regime_beta.data.french import (
     read_french_zip,
 )
 from regime_beta.data.panel import build_panel, data_id, load_panel, save_panel, to_arrays
+from regime_beta.data.qa import QAReport, run_checks
 
 FIXTURES = Path(__file__).parent / "fixtures"
 FRENCH_SAMPLE = FIXTURES / "ff5_daily_sample.csv"
@@ -523,3 +526,103 @@ def test_to_arrays_and_contract_checks(tmp_path: Path) -> None:
     flipped["split"] = ["test", "train", "test"]
     with pytest.raises(ValueError, match="train"):
         to_arrays(flipped, cfg)
+
+
+# --- T25: quality gates ------------------------------------------------------------------------
+
+QA_GATES = QAConfig(
+    min_coverage=0.95, rf_range=(-0.01, 0.1), alignment_margin=0.5, max_abs_return=15.0,
+    max_zero_run=3, min_train_days=200, min_test_days=100, end_gap_days=7,
+)  # fmt: skip
+SYN_TICKERS = ("AAA", "BBB", "CCC")
+
+
+def synthetic_sources() -> tuple[pd.DataFrame, pd.DataFrame, DataConfig]:
+    """400 weekdays where sector returns load on same-day Mkt-RF; prices from returns."""
+    days = pd.DatetimeIndex(weekdays(date(2020, 1, 1), date(2021, 7, 30))[:400], name="date")
+    draws = np.asarray(jax.random.normal(key_for(25, TEST, 1), (len(days), 8)), dtype=np.float64)
+    mkt = draws[:, 0]
+    cols = {"Mkt-RF": mkt, "SMB": 0.3 * draws[:, 1], "HML": 0.3 * draws[:, 2]}
+    cols |= {"RMW": 0.2 * draws[:, 3], "CMA": 0.2 * draws[:, 4], "RF": np.full(len(days), 0.01)}
+    factors = pd.DataFrame(cols, index=days)
+    excess = np.column_stack(
+        [b * mkt + 0.3 * draws[:, 5 + i] for i, b in enumerate((0.6, 1.0, 1.3))]
+    )
+    growth = 1 + (excess + 0.01) / 100
+    closes = 100 * np.vstack([np.ones(3), np.cumprod(growth, axis=0)])
+    price_days = pd.DatetimeIndex([days[0] - pd.Timedelta(days=3), *days], name="date")
+    prices = pd.DataFrame(closes, index=price_days, columns=list(SYN_TICKERS))
+    cfg = DataConfig(
+        tickers=SYN_TICKERS, start=days[0].date(), end=days[-1].date(), test_start=days[260].date(),
+        french_url="https://example.org/ff5.zip", factors=("Mkt-RF", "SMB", "HML", "RMW", "CMA"),
+        raw_dir=Path("raw"), processed_dir=Path("processed"), qa=QA_GATES,
+    )  # fmt: skip
+    return prices, factors, cfg
+
+
+def gates(prices: pd.DataFrame, factors: pd.DataFrame, cfg: DataConfig) -> QAReport:
+    panel, _ = build_panel(prices, factors, cfg, DIGESTS)
+    return run_checks(panel, prices, factors, cfg.qa, cfg.end)
+
+
+def test_clean_synthetic_data_pass_every_gate() -> None:
+    report = gates(*synthetic_sources())
+    assert report.ok, report.fails
+    assert report.details["lag_corr"]["0"] > 0.9
+    assert max(abs(report.details["lag_corr"]["-1"]), abs(report.details["lag_corr"]["+1"])) < 0.2
+    assert not report.warnings
+
+
+def test_factors_shifted_by_one_day_fail_the_alignment_gate() -> None:
+    prices, factors, cfg = synthetic_sources()
+    shifted = factors.shift(1).iloc[1:]  # each day carries the previous day's factors
+    report = gates(prices, shifted, cfg)
+    assert any(f.startswith("alignment") for f in report.fails), report.fails
+
+
+def test_a_factor_file_ending_a_month_early_fails_the_window_end_gate() -> None:
+    prices, factors, cfg = synthetic_sources()
+    early = factors.loc[: factors.index[-1] - pd.Timedelta(days=31)]
+    report = gates(prices, early, cfg)
+    assert any(f.startswith("window end") for f in report.fails), report.fails
+
+
+def test_other_fail_gates() -> None:
+    prices, factors, cfg = synthetic_sources()
+    bad_rf = factors.copy()
+    bad_rf.iloc[10, bad_rf.columns.get_loc("RF")] = 0.5
+    assert any(f.startswith("risk-free") for f in gates(prices, bad_rf, cfg).fails)
+    short = DataConfig(**{**cfg.__dict__, "test_start": factors.index[350].date()})
+    assert any(f.startswith("split") for f in gates(prices, factors, short).fails)
+    sparse = prices.copy()
+    sparse.iloc[100:140, 0] = np.nan  # AAA misses 40 of 400 days
+    assert any(f.startswith("coverage") for f in gates(sparse, factors, cfg).fails)
+    panel, _ = build_panel(prices, factors, cfg, DIGESTS)
+    doubled = pd.concat([factors.iloc[:5], factors]).sort_index()
+    assert any(
+        f.startswith("dates") for f in run_checks(panel, prices, doubled, cfg.qa, cfg.end).fails
+    )
+    broken = panel.copy()
+    broken.iloc[3, broken.columns.get_loc("BBB")] = np.inf
+    assert any(
+        f.startswith("finite") for f in run_checks(broken, prices, factors, cfg.qa, cfg.end).fails
+    )
+
+
+def test_warn_gates_are_listed_not_fatal() -> None:
+    prices, factors, cfg = synthetic_sources()
+    moved = prices.copy()
+    moved.iloc[50:, 1] *= 1.25  # one 25% jump in BBB
+    moved.iloc[200:204, 2] = moved.iloc[199, 2]  # four equal closes in CCC: a run of zero returns
+    extra = pd.concat(
+        [factors, factors.iloc[[-1]].set_axis([factors.index[-1] + pd.Timedelta(days=3)])]
+    )
+    cfg_long = DataConfig(
+        **{**cfg.__dict__, "end": (factors.index[-1] + pd.Timedelta(days=3)).date()}
+    )
+    report = gates(moved, extra, cfg_long)
+    assert report.ok, report.fails
+    text = " ".join(report.warnings)
+    assert "large moves" in text and "stale prices" in text and "calendar" in text
+    assert report.details["large_moves"][0]["ticker"] == "BBB"
+    assert report.details["stale_runs"][0]["ticker"] == "CCC"
