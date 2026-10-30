@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -72,4 +73,9 @@ def crsp_vintage(text: str) -> str | None:
 
 def read_french_zip(path: Path) -> tuple[pd.DataFrame, str | None]:
     """Open a cached zip; return (factors, CRSP vintage). PLAN D2."""
-    raise NotImplementedError("data.french.read_french_zip (PLAN D2)")
+    with zipfile.ZipFile(path) as archive:
+        members = [n for n in archive.namelist() if n.lower().endswith(".csv")]
+        if len(members) != 1:
+            raise ValueError(f"{path.name}: expected one CSV inside, found {members}")
+        text = archive.read(members[0]).decode("utf-8", errors="replace")
+    return parse_french_csv(text), crsp_vintage(text)
