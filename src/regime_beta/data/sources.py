@@ -27,9 +27,10 @@ def download_etf_prices(
     refresh: bool = False,
     pinned_sha256: str | None = None,
 ) -> Path:
-    """Fetch adjusted closes from start - PRICE_BUFFER_DAYS with yfinance (auto_adjust=True
-    passed explicitly), or reuse the newest cache when it covers the tickers and the start;
-    write etf_close_YYYYMMDD.parquet and a sidecar. Fails if a ticker comes back empty. Its
+    """Fetch daily ADJUSTED_LAST closes from IB Gateway with ib_async, back to start -
+    PRICE_BUFFER_DAYS (SPEC 3.1, amendment A1), or reuse the newest cache when it covers the
+    tickers and the start; write etf_close_YYYYMMDD.parquet and a sidecar with the contract ids
+    and the client and server versions. Fails if a ticker comes back empty. Its
     SHA-256 is the "etf_prices" entry of the data vintage; with pinned_sha256, return the
     cached file with that digest and never download (SPEC 3.5, 9.9). PLAN D3."""
     raise NotImplementedError("data.sources.download_etf_prices (PLAN D3)")

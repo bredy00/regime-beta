@@ -1,8 +1,8 @@
 {
-  "amendments": 0,
+  "amendments": 1,
   "data_recorded_at_amendment": -1,
   "data_vintage": {},
-  "decision_sections_sha256": "3f0882fc7861183a289b36bbc291327404efa15eb05607d4f74f205452cad7a9",
+  "decision_sections_sha256": "4a4bd448c79d5f00a65a903ddb445ac0fe42273a68f161112ad5b6285d1d8f85",
   "experiment_config_hashes": {
     "ablation_beta_only": "2dec2c79c3c1b127426e6f3fa423d29525dfd6192d701428a96b62a269259d86",
     "ablation_diag": "b09715451ff1df040c84232895bf7512ad71815e98cb2dfd836b2c771b155546",

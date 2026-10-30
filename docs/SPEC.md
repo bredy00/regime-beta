@@ -76,7 +76,7 @@ Numerical tolerances, all set in the config:
 | Item | Choice |
 |---|---|
 | Assets | XLB, XLC, XLE, XLF, XLI, XLK, XLP, XLRE, XLU, XLV, XLY (SPDR Select Sector ETFs) |
-| Prices | Yahoo Finance daily close adjusted for splits and dividends, through `yfinance` with `auto_adjust=True` passed explicitly |
+| Prices | Interactive Brokers daily bars through the TWS API (IB Gateway, client `ib_async`): `whatToShow = "ADJUSTED_LAST"`, the last-trade close adjusted for splits and dividends, with `barSizeSetting = "1 day"`, `useRTH = True` and no end date, for each ticker's contract `Stock(ticker, "SMART", "USD", primaryExchange="ARCA")`, recorded by its IBKR contract id (amendment A1) |
 | Factors | Kenneth French Data Library, "Fama/French 5 Factors (2x3) [Daily]": Mkt-RF, SMB, HML, RMW, CMA, RF |
 | Window | first return on 2018-10-01; last on 2026-08-31. `fetch` fails if either source stops more than 7 days before the end (3.4) |
 | Calendar | inner join on date |
@@ -119,7 +119,7 @@ In memory, models receive a `PanelArrays` value (`core/arrays.py`): `dates`, `F`
 `data/processed/<experiment>/panel_meta.json` records:
 
 - the source URLs and download timestamps;
-- `raw_sha256`, the SHA-256 of each raw file by role (`etf_prices`, `french_factors`), which is the data vintage of 3.5, and the yfinance version;
+- `raw_sha256`, the SHA-256 of each raw file by role (`etf_prices`, `french_factors`), which is the data vintage of 3.5, the IBKR contract id of each ticker, and the `ib_async` and IB Gateway server versions;
 - the CRSP vintage line of the French file (the "created using the YYYYMM CRSP database" sentence);
 - the first and last dates per source and the effective window;
 - T, T_train, T_test, the dropped dates and the QA report.
@@ -146,10 +146,10 @@ The alignment gate exists because an off-by-one-day merge would leave every numb
 ### 3.5 Raw files and caching
 
 - Raw downloads go to `data/raw/` with the download date in the name, plus a JSON sidecar (URL or tickers, timestamp, library version, SHA-256). They are never edited by hand.
-- The newest cached file is reused unless `--refresh` is given. Yahoo revises adjusted history after every dividend, so the cached snapshot, not a fresh download, is what makes a run reproducible.
+- The newest cached file is reused unless `--refresh` is given. Adjusted history is recomputed after every dividend, so the cached snapshot, not a fresh download, is what makes a run reproducible.
 - **The data vintage is part of the pre-registration.** The French library rebuilds its factors at every update, and from January 2025 it builds them from CRSP's new CIZ files (French, "Changes in CRSP Data"). Published factor returns differ substantially depending on when they were downloaded, mostly because the construction method changed (Akey, Robertson and Simutin 2023). A fetch after the results were seen could therefore change them, and repeated fetching would become a hidden choice. So the SHA-256 digests of the raw files behind the first panel are written into `prereg.lock` before any fit (9.9). From then on `fetch` builds every panel from exactly those raw files, `fetch --refresh` is refused, and `fit` refuses a panel built from other raw files, until an amendment allows a new vintage.
 - The French CSV is parsed by keeping the header row `,Mkt-RF,SMB,HML,RMW,CMA,RF` and the lines whose first field is exactly eight digits. A missing-value code (−99.99 or −999) or a non-numeric field must raise an error.
-- No data is committed (Yahoo data may not be redistributed).
+- No data is committed (market data received through Interactive Brokers may not be redistributed).
 
 Expected size: about 1,990 trading days, of which about 1,575 train and 415 test.
 
@@ -1154,7 +1154,8 @@ They are PNG at 200 dpi. Colour is fine in plots; documents stay plain black and
 - The forecast comparison uses expanding estimation windows for the HMM, outside the fixed-window theory of Giacomini and White (2006). With rare, large score differences no test is well sized at about 400 days (6.5% at a nominal 5% in the prototype), hence the influence and episode-excluded checks.
 - The calibration checks have limited power at about 400 days: against a clearly wrong forecaster the coverage test rejected 14% to 19% of the time.
 - Boundary parameters (unvisited transitions, ν at a bound) have no asymptotic standard errors; their uncertainty comes from the bootstrap only.
-- ETF returns are Yahoo closes and factors are built from CRSP data; small timing and close-price differences remain, and expense ratios are inside the ETF returns. The alignment gate catches only gross errors.
+- Fetching prices needs an Interactive Brokers account with market data permission for the eleven ETFs and a running, logged-in IB Gateway, so anyone rebuilding the data from scratch needs such an account; reruns from the recorded raw files do not. IBKR's dividend adjustment may differ slightly from other vendors' (amendment A1).
+- ETF returns are Interactive Brokers' adjusted last-trade closes and factors are built from CRSP data; small timing and close-price differences remain, and expense ratios are inside the ETF returns. The alignment gate catches only gross errors.
 - The design analysis uses the prototype's realistic parameters, not the real data. The real standard errors are known only after the fit.
 - The three-factor robustness run uses the SMB and HML of the five-factor file, which differ slightly from the three-factor file's.
 
@@ -1162,7 +1163,17 @@ They are PNG at 200 dpi. Colour is fine in plots; documents stay plain black and
 
 ## 15. Amendments
 
-None yet. Each amendment is a heading `### A<n>. <date>: <sections>: <one-line change>`, followed by the reason, whether any result had been seen, and who agreed. After adding one, run `regime-beta prereg --update`.
+Each amendment is a heading `### A<n>. <date>: <sections>: <one-line change>`, followed by the reason, whether any result had been seen, and who agreed. After adding one, run `regime-beta prereg --update`.
+
+### A1. 2026-10-30: 3.1, 3.3, 3.5: ETF prices from Interactive Brokers instead of Yahoo Finance
+
+**Change.** ETF prices come from Interactive Brokers' TWS API, through IB Gateway and the `ib_async` client, instead of Yahoo Finance through `yfinance`. Each ticker's contract `Stock(ticker, "SMART", "USD", primaryExchange="ARCA")` is resolved to its IBKR contract id, and its daily bars are requested with `whatToShow = "ADJUSTED_LAST"` (last-trade prices adjusted for splits and dividends), `barSizeSetting = "1 day"`, `useRTH = True` and no end date, which IBKR requires for adjusted data, reaching back at least 14 calendar days before `data.start`. `panel_meta.json` records the contract ids and the `ib_async` and IB Gateway server versions in place of the yfinance version (3.3). Returns, the window, the split, the quality gates, the data vintage and every analysis rule are unchanged. Section 14, PLAN D3, CLAUDE.md, START.md and the README follow, and `ib_async` replaces `yfinance` as a dependency.
+
+**Reason.** The owner asked to take prices from the broker the project already uses, through its documented API, instead of an unofficial scraper. `yfinance` reads Yahoo's web pages without an agreement and fails now and then (CLAUDE.md); on 2026-10-29 Yahoo answered this machine's plain requests with HTTP 429. `ADJUSTED_LAST` gives the quantity 3.2 needs, closes adjusted for splits and dividends. The costs: a fetch needs an IBKR account with market data permission for the ETFs and a logged-in IB Gateway, and IBKR's dividend adjustment may differ slightly from Yahoo's.
+
+**Results seen.** None. No price or factor data for the window had been downloaded, no panel built and no model fitted. Before this amendment the only IBKR data requested, on 2026-10-30 to test the connection (IB Gateway 10.50, API server version 178), were the eleven contract ids, the earliest available date for three ETFs (1998-12-22 for XLB and XLE, 2018-06-19 for XLC) and five daily XLB bars dated 2026-10-23 to 2026-10-29, after the window; only their dates were printed. A request with an end date was refused with error 321, "End date not supported with adjusted last".
+
+**Agreed by** the owner, 2026-10-30.
 
 ---
 

@@ -95,7 +95,7 @@ Added with v1.0.0.
 
 ## Data and licence
 
-Code under the MIT licence. Factor data from the Kenneth R. French Data Library. Prices come from Yahoo Finance through yfinance, which is not affiliated with Yahoo. Prices are not redistributed here, so run `uv run regime-beta fetch` to download them.
+Code under the MIT licence. Factor data from the Kenneth R. French Data Library. Prices come from Interactive Brokers through IB Gateway and `ib_async`, which needs an IBKR account with market data permission for the ETFs. Prices are not redistributed here, so run `uv run regime-beta fetch` with IB Gateway running to download them.
 
 ## Key references
 

@@ -13,10 +13,11 @@ Allow about an hour. The commands are for Windows PowerShell. Open a new termina
    - uv, which installs Python 3.12 and every package from `uv.lock`: `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"`.
    - GitHub CLI, optional, which lets Claude Code watch CI: `winget install --id GitHub.cli -e`, then `gh auth login`.
    - Claude Code: `irm https://claude.ai/install.ps1 | iex`, then `claude --version` in a new terminal. It needs a Claude Pro, Max, Team or Enterprise plan, or a Console account, and asks you to log in on first start.
+   - IB Gateway, stable channel, from Interactive Brokers, for the price download (SPEC 3.1, amendment A1). Log in with your IBKR account; under Configure, Settings, API, keep Read-Only API checked and the socket port at 4001 (live login) or 4002 (paper login). The account needs market data permission for the eleven ETFs.
 2. **Set your git identity**, once: `git config --global user.name "Your Name"` and `git config --global user.email "you@example.com"`.
 3. **Create an empty GitHub repository** called `regime-beta`, with no README, licence or `.gitignore`, because the scaffold has its own. Keep it private until v1.0.0 if you prefer.
 4. **Unzip** `regime-beta.zip` into a working folder such as `C:\Users\<you>\code\regime-beta`. Avoid a folder that OneDrive or another sync tool watches: the virtual environment and the data are large, and sync tools lock files.
-5. **Check the network.** Your machine must reach the Kenneth French Data Library (`mba.tuck.dartmouth.edu`) and Yahoo Finance. A VPN or firewall that blocks either makes `fetch` fail on Day 1.
+5. **Check the network.** Your machine must reach the Kenneth French Data Library (`mba.tuck.dartmouth.edu`) and Interactive Brokers through a logged-in IB Gateway. A VPN or firewall that blocks either makes `fetch` fail on Day 1.
 6. **Make the remaining design calls now.** Until the pre-registration tag, changing a decision costs nothing. After it, the change needs a written amendment. These are the calls most worth a second look:
    - `min_regimes = 3`: RQ1 and RQ3 use at least three regimes, because BIC never found three in simulation (SPEC 8.1, 8.13). Setting it to 1 returns to BIC's choice everywhere.
    - HC3 errors and one regression per sector for the composition-break tests (SPEC 8.9).
@@ -53,7 +54,7 @@ Claude Code also stops whenever a locked decision looks wrong to it. It then pro
 ## 4. What only you can do
 
 - **Own the pre-registration.** The tag and the data-vintage commit are your commitments. After the tag, nobody changes SPEC sections 1 to 8 or a config value without an amendment in SPEC section 15. After checkpoint 3, nobody runs `fetch --refresh`; the code refuses it, so do not work around it.
-- **Back up `data/raw/`** after checkpoint 3, to a private place such as a personal cloud folder. Git never sees these files, because Yahoo data may not be redistributed, and the locked vintage cannot be downloaded again. If they are lost, the study can only be rebuilt from a new vintage, under an amendment.
+- **Back up `data/raw/`** after checkpoint 3, to a private place such as a personal cloud folder. Git never sees these files, because market data from Interactive Brokers may not be redistributed, and the locked vintage cannot be downloaded again. If they are lost, the study can only be rebuilt from a new vintage, under an amendment.
 - **Keep the machine awake** during long runs. A full `regime-beta all` takes up to 30 minutes; the seven robustness runs take a few hours together.
 - **Read the results the way the design analysis says** (SPEC 8.13):
   - BIC's number of regimes is a lower bound;
