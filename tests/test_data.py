@@ -14,6 +14,7 @@ import pandas as pd
 import pytest
 import requests
 
+from regime_beta.config import DataConfig, QAConfig
 from regime_beta.data import sources
 from regime_beta.data.french import (
     FRENCH_COLUMNS,
@@ -21,6 +22,7 @@ from regime_beta.data.french import (
     parse_french_csv,
     read_french_zip,
 )
+from regime_beta.data.panel import build_panel, data_id, load_panel, save_panel, to_arrays
 
 FIXTURES = Path(__file__).parent / "fixtures"
 FRENCH_SAMPLE = FIXTURES / "ff5_daily_sample.csv"
@@ -353,3 +355,171 @@ def test_etf_pinned_digest_never_connects(tmp_path: Path) -> None:
         ["XLU"], START, tmp_path, refresh=True, pinned_sha256=digest, connect=forbid_connect
     )
     assert got == path
+
+
+# --- T11: panel ------------------------------------------------------------------------------
+
+QA = QAConfig(
+    min_coverage=0.95, rf_range=(-0.01, 0.1), alignment_margin=0.5, max_abs_return=15.0,
+    max_zero_run=3, min_train_days=1, min_test_days=1, end_gap_days=7,
+)  # fmt: skip
+PRICE_DATES = [
+    "2020-01-02",
+    "2020-01-03",
+    "2020-01-06",
+    "2020-01-07",
+    "2020-01-08",
+    "2020-01-09",
+    "2020-01-10",
+    "2020-01-13",
+]
+FACTOR_DATES = ["2020-01-03", "2020-01-06", "2020-01-07", "2020-01-08", "2020-01-10", "2020-01-13"]
+
+
+def data_cfg(tmp_path: Path, **changes: object) -> DataConfig:
+    fields: dict[str, object] = {
+        "tickers": ("AAA", "BBB"), "start": date(2020, 1, 3), "end": date(2020, 1, 10),
+        "test_start": date(2020, 1, 8), "french_url": "https://example.org/ff5.zip",
+        "factors": ("Mkt-RF", "SMB", "HML", "RMW", "CMA"), "raw_dir": tmp_path / "raw",
+        "processed_dir": tmp_path / "processed", "qa": QA,
+    }  # fmt: skip
+    fields.update(changes)
+    return DataConfig(**fields)  # type: ignore[arg-type]
+
+
+def hand_prices() -> pd.DataFrame:
+    # BBB has no close on 2020-01-06, so it has no return on 01-06 or 01-07 (no forward fill)
+    return pd.DataFrame(
+        {
+            "AAA": [100, 101, 99, 99, 102, 103, 104, 105],
+            "BBB": [50, 50.5, np.nan, 51, 52, 52, 53, 54],
+        },
+        index=pd.DatetimeIndex(PRICE_DATES, name="date"),
+        dtype=np.float64,
+    )
+
+
+def hand_factors() -> pd.DataFrame:
+    k = np.arange(len(FACTOR_DATES), dtype=np.float64)
+    cols = {
+        "Mkt-RF": 0.5 + 0.1 * k,
+        "SMB": -0.1 * k,
+        "HML": 0.05 * k,
+        "RMW": 0.2 + 0 * k,
+        "CMA": -0.3 + 0 * k,
+        "RF": 0.02 + 0 * k,
+    }
+    return pd.DataFrame(cols, index=pd.DatetimeIndex(FACTOR_DATES, name="date"))
+
+
+DIGESTS = {"etf_prices": "a" * 64, "french_factors": "b" * 64}
+
+
+def test_panel_excess_returns_and_inner_join(tmp_path: Path) -> None:
+    panel, meta = build_panel(hand_prices(), hand_factors(), data_cfg(tmp_path), DIGESTS)
+    assert list(panel.index.strftime("%Y-%m-%d")) == ["2020-01-03", "2020-01-08", "2020-01-10"]
+    assert panel.loc["2020-01-03", "AAA"] == pytest.approx(100 * (101 / 100 - 1) - 0.02, abs=1e-12)
+    assert panel.loc["2020-01-08", "BBB"] == pytest.approx(100 * (52 / 51 - 1) - 0.02, abs=1e-12)
+    assert panel.loc["2020-01-10", "AAA"] == pytest.approx(100 * (104 / 103 - 1) - 0.02, abs=1e-12)
+    assert panel.loc["2020-01-08", "Mkt-RF"] == pytest.approx(0.8)
+    reasons = {d["date"]: d["reason"] for d in meta["dropped_dates"]}
+    assert reasons == {
+        "2020-01-06": "no return for BBB",
+        "2020-01-07": "no return for BBB",
+        "2020-01-09": "no factors",
+    }
+
+
+def test_panel_contract(tmp_path: Path) -> None:
+    panel, meta = build_panel(hand_prices(), hand_factors(), data_cfg(tmp_path), DIGESTS)
+    assert list(panel.columns) == [
+        "split",
+        "Mkt-RF",
+        "SMB",
+        "HML",
+        "RMW",
+        "CMA",
+        "RF",
+        "AAA",
+        "BBB",
+    ]
+    assert panel.index.name == "date" and panel.index.tz is None
+    assert panel.index.is_unique and panel.index.is_monotonic_increasing
+    numeric = panel.drop(columns="split")
+    assert all(dtype == np.float64 for dtype in numeric.dtypes)
+    assert np.isfinite(numeric.to_numpy()).all()
+    assert list(panel["split"]) == ["train", "test", "test"]
+    assert (meta["T"], meta["T_train"], meta["T_test"]) == (3, 1, 2)
+    assert meta["window"]["last"] == "2020-01-10" and meta["raw_sha256"] == DIGESTS
+
+
+def test_panel_keeps_the_fixed_end_date(tmp_path: Path) -> None:
+    panel, _ = build_panel(hand_prices(), hand_factors(), data_cfg(tmp_path), DIGESTS)
+    assert panel.index.max() == pd.Timestamp(
+        "2020-01-10"
+    )  # 01-13 is in both sources but after data.end
+    longer, _ = build_panel(
+        hand_prices(), hand_factors(), data_cfg(tmp_path, end=date(2020, 1, 13)), DIGESTS
+    )
+    assert longer.index.max() == pd.Timestamp("2020-01-13")
+
+
+def test_panel_uses_the_configured_factors(tmp_path: Path) -> None:
+    cfg = data_cfg(tmp_path, factors=("Mkt-RF", "SMB", "HML"))
+    panel, _ = build_panel(hand_prices(), hand_factors(), cfg, DIGESTS)
+    assert list(panel.columns) == ["split", "Mkt-RF", "SMB", "HML", "RF", "AAA", "BBB"]
+
+
+def test_panel_and_meta_go_to_each_experiments_directory(tmp_path: Path) -> None:
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "etf_close_20200114.parquet").write_bytes(b"prices")
+    (raw / "ff5_daily_20200114.zip").write_bytes(b"factors")
+    digests = {
+        "etf_prices": sources.sha256_file(raw / "etf_close_20200114.parquet"),
+        "french_factors": sources.sha256_file(raw / "ff5_daily_20200114.zip"),
+    }
+    cfg = data_cfg(tmp_path)
+    panel, meta = build_panel(hand_prices(), hand_factors(), cfg, digests)
+    save_panel(panel, meta, cfg.processed_dir / "default")
+    save_panel(panel.iloc[:2], meta, cfg.processed_dir / "robust_start_2019")
+    saved = json.loads(
+        (cfg.processed_dir / "default" / "panel_meta.json").read_text(encoding="utf-8")
+    )
+    assert saved["raw_sha256"] == digests
+    assert len(load_panel(cfg.processed_dir / "default")) == 3
+    assert len(load_panel(cfg.processed_dir / "robust_start_2019")) == 2
+
+
+def test_data_id(tmp_path: Path) -> None:
+    panel, meta = build_panel(hand_prices(), hand_factors(), data_cfg(tmp_path), DIGESTS)
+    did = data_id(panel)
+    assert len(did) == 16 and int(did, 16) >= 0 and meta["data_id"] == did
+    save_panel(panel, meta, tmp_path / "p")
+    assert data_id(load_panel(tmp_path / "p")) == did
+    changed = panel.copy()
+    changed.iloc[0, changed.columns.get_loc("AAA")] += 1e-9
+    assert data_id(changed) != did
+
+
+def test_to_arrays_and_contract_checks(tmp_path: Path) -> None:
+    cfg = data_cfg(tmp_path)
+    panel, _ = build_panel(hand_prices(), hand_factors(), cfg, DIGESTS)
+    arrays = to_arrays(panel, cfg)
+    assert arrays.F.shape == (3, 5) and arrays.Y.shape == (3, 2)
+    assert arrays.F.dtype == np.float64 and arrays.Y.dtype == np.float64
+    assert arrays.dates.dtype == np.dtype("datetime64[D]")
+    assert list(arrays.test_mask) == [False, True, True]
+    assert arrays.factor_names == cfg.factors and arrays.tickers == cfg.tickers
+    with pytest.raises(ValueError, match="increasing"):
+        to_arrays(panel.iloc[[1, 0, 2]], cfg)
+    gap = panel.copy()
+    gap.iloc[0, gap.columns.get_loc("AAA")] = np.nan
+    with pytest.raises(ValueError, match="finite"):
+        to_arrays(gap, cfg)
+    with pytest.raises(ValueError, match="columns"):
+        to_arrays(panel.drop(columns="RF"), cfg)
+    flipped = panel.copy()
+    flipped["split"] = ["test", "train", "test"]
+    with pytest.raises(ValueError, match="train"):
+        to_arrays(flipped, cfg)
