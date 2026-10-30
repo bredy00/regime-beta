@@ -5,7 +5,9 @@ from __future__ import annotations
 import io
 import json
 import zipfile
+from datetime import date, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -230,3 +232,124 @@ def test_french_download_rejects_a_non_zip(
     )
     with pytest.raises(ValueError, match="not a zip"):
         sources.download_french_factors(FRENCH_URL, tmp_path)
+
+
+# --- D3: ETF prices from IB Gateway (fake client, no network) -------------------------------
+
+
+def weekdays(first: date, last: date) -> list[date]:
+    days, d = [], first
+    while d <= last:
+        if d.weekday() < 5:
+            days.append(d)
+        d += timedelta(days=1)
+    return days
+
+
+class FakeIB:
+    """Stands in for ib_async.IB: qualifies contracts and returns daily bars per symbol."""
+
+    def __init__(self, bars: dict[str, list[tuple[date, float]]], con_id: bool = True) -> None:
+        self.bars = bars
+        self.con_id = con_id
+        self.requests: list[dict[str, object]] = []
+        self.disconnected = False
+        self.client = SimpleNamespace(serverVersion=lambda: 178)
+
+    def qualifyContracts(self, *contracts: object) -> list[object]:  # noqa: N802 (ib_async API)
+        for i, contract in enumerate(contracts):
+            if self.con_id:
+                contract.conId = 1000 + i  # type: ignore[attr-defined]
+        return list(contracts)
+
+    def reqHistoricalData(self, contract: object, **kwargs: object) -> list[object]:  # noqa: N802
+        symbol = contract.symbol  # type: ignore[attr-defined]
+        self.requests.append({"symbol": symbol, **kwargs})
+        return [SimpleNamespace(date=d, close=c) for d, c in self.bars.get(symbol, [])]
+
+    def disconnect(self) -> None:
+        self.disconnected = True
+
+
+START = date(2018, 10, 1)
+DAYS = weekdays(date(2018, 9, 3), date(2018, 10, 12))
+
+
+def bars_for(*tickers: str, first: date = DAYS[0]) -> dict[str, list[tuple[date, float]]]:
+    return {
+        t: [(d, 50.0 + i + k) for k, d in enumerate(DAYS) if d >= first]
+        for i, t in enumerate(tickers)
+    }
+
+
+def forbid_connect() -> FakeIB:
+    raise AssertionError("no connection expected")
+
+
+def test_etf_download_requests_adjusted_daily_bars(tmp_path: Path) -> None:
+    fake = FakeIB(bars_for("XLU", "XLP"))
+    path = sources.download_etf_prices(["XLU", "XLP"], START, tmp_path, connect=lambda: fake)
+    assert path.name.startswith("etf_close_") and path.suffix == ".parquet"
+    assert fake.disconnected
+    for request in fake.requests:
+        assert request["whatToShow"] == "ADJUSTED_LAST"
+        assert request["endDateTime"] == ""
+        assert request["barSizeSetting"] == "1 day"
+        assert request["useRTH"] is True
+        assert str(request["durationStr"]).endswith(" Y")
+    closes = pd.read_parquet(path)
+    assert list(closes.columns) == ["XLU", "XLP"]
+    assert closes.index.name == "date" and closes.index.tz is None
+    assert all(dtype == np.float64 for dtype in closes.dtypes)
+    assert closes.loc["2018-09-04", "XLP"] == 52.0
+    side = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
+    assert side["role"] == "etf_prices" and side["what_to_show"] == "ADJUSTED_LAST"
+    assert side["con_ids"] == {"XLU": 1000, "XLP": 1001}
+    assert side["server_version"] == 178 and side["library"].startswith("ib_async ")
+    assert side["sha256"] == sources.sha256_file(path)
+
+
+def test_etf_download_fails_on_an_empty_ticker(tmp_path: Path, no_sleep: list[float]) -> None:
+    fake = FakeIB(bars_for("XLU"))
+    with pytest.raises(RuntimeError, match="XLP"):
+        sources.download_etf_prices(["XLU", "XLP"], START, tmp_path, connect=lambda: fake)
+    assert fake.disconnected
+    assert not list(tmp_path.glob("etf_close_*"))
+
+
+def test_etf_download_fails_when_history_starts_late(tmp_path: Path) -> None:
+    fake = FakeIB(bars_for("XLU", first=date(2018, 9, 25)))
+    with pytest.raises(ValueError, match="starts"):
+        sources.download_etf_prices(["XLU"], START, tmp_path, connect=lambda: fake)
+
+
+def test_etf_download_needs_contract_ids(tmp_path: Path) -> None:
+    fake = FakeIB(bars_for("XLU"), con_id=False)
+    with pytest.raises(ValueError, match="contract"):
+        sources.download_etf_prices(["XLU"], START, tmp_path, connect=lambda: fake)
+
+
+def test_etf_cache_is_reused_only_when_it_covers_tickers_and_start(tmp_path: Path) -> None:
+    first = sources.download_etf_prices(
+        ["XLU", "XLP"], START, tmp_path, connect=lambda: FakeIB(bars_for("XLU", "XLP"))
+    )
+    assert (
+        sources.download_etf_prices(["XLP", "XLU"], START, tmp_path, connect=forbid_connect)
+        == first
+    )
+    fake = FakeIB(bars_for("XLU", "XLP", "XLV"))
+    again = sources.download_etf_prices(
+        ["XLU", "XLP", "XLV"], START, tmp_path, connect=lambda: fake
+    )
+    assert again != first and fake.requests
+
+
+def test_etf_pinned_digest_never_connects(tmp_path: Path) -> None:
+    path = sources.download_etf_prices(
+        ["XLU"], START, tmp_path, connect=lambda: FakeIB(bars_for("XLU"))
+    )
+    digest = sources.sha256_file(path)
+    got = sources.download_etf_prices(
+        ["XLU"], START, tmp_path, refresh=True, pinned_sha256=digest, connect=forbid_connect
+    )
+    assert got == path
