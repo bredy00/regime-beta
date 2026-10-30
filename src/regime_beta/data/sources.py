@@ -168,12 +168,30 @@ def ib_settings() -> tuple[str, int, int]:
 
 def ib_connect() -> Any:
     """A read-only ib_async connection to IB Gateway. The Gateway must be running and logged
-    in; error 502 or a refused connection means it is not, or listens on another port."""
-    from ib_async import IB
+    in; error 502 or a refused connection means it is not, or listens on another port. No
+    account data is requested at start-up beyond the positions call ib_async always makes, and
+    a Gateway that accepts the socket but does not answer that call fails here at once instead
+    of after every history request has timed out."""
+    from ib_async import IB, StartupFetchNONE
 
     host, port, client_id = ib_settings()
     ib = IB()
-    ib.connect(host, port, clientId=client_id, readonly=True, timeout=20)
+    try:
+        ib.connect(
+            host,
+            port,
+            clientId=client_id,
+            readonly=True,
+            timeout=20,
+            fetchFields=StartupFetchNONE,
+            raiseSyncErrors=True,
+        )
+    except (ConnectionError, TimeoutError, OSError) as exc:
+        ib.disconnect()
+        raise RuntimeError(
+            f"IB Gateway at {host}:{port} did not answer ({exc}); make sure it is running and "
+            "logged in, and close any dialog open in its window"
+        ) from exc
     return ib
 
 
