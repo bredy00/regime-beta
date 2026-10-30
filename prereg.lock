@@ -1,0 +1,16 @@
+{
+  "amendments": 0,
+  "data_recorded_at_amendment": -1,
+  "data_vintage": {},
+  "decision_sections_sha256": "3f0882fc7861183a289b36bbc291327404efa15eb05607d4f74f205452cad7a9",
+  "experiment_config_hashes": {
+    "ablation_beta_only": "2dec2c79c3c1b127426e6f3fa423d29525dfd6192d701428a96b62a269259d86",
+    "ablation_diag": "b09715451ff1df040c84232895bf7512ad71815e98cb2dfd836b2c771b155546",
+    "ablation_gaussian": "6a487030b4487d7f8f6163e2e38613da89786b916118139641369d41943bf909",
+    "default": "821b07379251899d503f8cad868b874006b19be14bad59fe7545f88e05dd3dde",
+    "robust_pre_2023": "2db46cd3bafdf203f84bd5f92f249ba535d7812eba30219807514f2a3a1c02f6",
+    "robust_shrinkage": "6ad38806eca4abe428eaafbd286ae9ab9af69a00ae31722ddeb81656425c5924",
+    "robust_start_2019": "bbc6785eb24ed87a10fb82d06e791c2f300d34e9589db58b42067476cc172732",
+    "robust_three_factors": "f3c38f0276d94e58ddaa3b0dfa880826d4404eb97f8a1504ea2ef6cd8ab2eab9"
+  }
+}
