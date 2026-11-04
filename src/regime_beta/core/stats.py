@@ -140,5 +140,22 @@ def benjamini_hochberg(p: np.ndarray, q: float) -> tuple[np.ndarray, np.ndarray]
 
 def round_to_se(estimate: float, se: float) -> tuple[str, str]:
     """Format an estimate to the decimal place of the second significant digit of its SE,
-    and the SE to two significant digits (SPEC 8.12). PLAN R1."""
-    raise NotImplementedError("core.stats.round_to_se (PLAN R1)")
+    and the SE to two significant digits (SPEC 8.12). PLAN R1.
+
+    The SE is rounded first, so an SE that rounds up to a new magnitude (0.0996 to 0.10)
+    sets the place. Without a finite positive SE the estimate gets four significant digits."""
+    if not np.isfinite(se) or se <= 0:
+        return f"{estimate:.4g}", "nan" if not np.isfinite(se) else "0"
+
+    def place(x: float) -> int:  # decimals that keep two significant digits of x
+        return 1 - int(np.floor(np.log10(abs(x))))
+
+    se_r = round(se, place(se))
+    decimals = place(se_r)
+
+    def text(x: float) -> str:
+        if decimals > 0:
+            return f"{round(x, decimals):.{decimals}f}"
+        return f"{round(x, decimals):.0f}"
+
+    return text(estimate), text(se_r)

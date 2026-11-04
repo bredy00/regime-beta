@@ -201,6 +201,9 @@ def evaluate(cfg: Config) -> Path:
     artifacts.write_parquet(out / "oos" / "scores.parquet", scores)
     artifacts.write_csv(out / "oos" / "tests.csv", tests)
     artifacts.write_csv(out / "oos" / "calibration.csv", calib)
+    artifacts.write_parquet(
+        out / "oos" / "pits.parquet", evaluating.pit_frame(arrays, info["pits"])
+    )
     result = evaluating.evaluate_models(cfg, arrays, table, records)
     m_a = result["m_a"]
     if result["rq1"] is not None:

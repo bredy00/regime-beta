@@ -82,7 +82,7 @@ def forecasts(
         pits, arrays.tickers, ev.calibration_level, ev.calibration_lags
     )
     origins = {fc.name: fc.origins for fc in found if fc.origins}
-    info = {"m_train": m_train, "exploratory": exploratory, "origins": origins}
+    info = {"m_train": m_train, "exploratory": exploratory, "origins": origins, "pits": pits}
     return scores, tests, calib, found, info
 
 
@@ -201,3 +201,17 @@ def path_comparisons(cfg: Config, arrays: PanelArrays, found: list[Any]) -> list
         i = arrays.tickers.index(ticker)
         out.append({"ticker": ticker, **betas.path_comparison(regime[test, i], rolling[test, i])})
     return out
+
+
+def pit_frame(arrays: PanelArrays, pits: dict[str, np.ndarray]) -> pd.DataFrame:
+    """oos/pits.parquet: date, forecaster, ticker and PIT on every scored test day, so the
+    report draws the PIT histograms from artifacts alone."""
+    dates = pd.Series(arrays.dates.astype("datetime64[D]")).dt.strftime("%Y-%m-%d").to_numpy()
+    frames = []
+    for name, pit in pits.items():
+        for i, ticker in enumerate(arrays.tickers):
+            days = np.isfinite(pit[:, i])
+            frames.append(pd.DataFrame(
+                {"date": dates[days], "forecaster": name, "ticker": ticker, "pit": pit[days, i]}
+            ))  # fmt: skip
+    return pd.concat(frames, ignore_index=True)
