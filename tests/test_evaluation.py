@@ -18,7 +18,8 @@ from regime_beta.core.arrays import PanelArrays
 from regime_beta.core.keys import INIT, TEST, key_for
 from regime_beta.evaluation import betas, forecast
 from regime_beta.experiment.schemas import CSV_COLUMNS, validate_frame
-from regime_beta.inference import em
+from regime_beta.inference import bootstrap as inference_boot
+from regime_beta.inference import em, information
 from regime_beta.inference.em import Certificate
 from regime_beta.model import likelihood, moments, simulate
 from regime_beta.model.params import to_unconstrained
@@ -278,3 +279,114 @@ def test_path_comparison_finds_the_lag() -> None:
     assert result["lag"] == 5.0 and result["lag_correlation"] == pytest.approx(1.0)
     assert result["mean_abs_diff"] == pytest.approx(np.mean(np.abs(regime - rolling)))
     assert betas.path_comparison(rolling, regime)["lag"] == -5.0
+
+
+# --- V4: the RQ1 table and the sensitivity to K (T47, T50) -----------------------------------
+
+RQ1_TICKERS = ("XLU", "XLP", "XLV", "XLK")
+RQ1_PRIMARY = ("XLU", "XLP", "XLV")
+
+
+def fake_estimates(K: int, seed: int) -> pd.DataFrame:
+    spec = ModelSpec(K=K, N=4, F=2)
+    labels = moments.quantity_table(spec, ("Mkt-RF", "SMB"), RQ1_TICKERS)
+    values = np.asarray(moments.quantity_values(random_params(spec, seed=seed), spec))
+    frame = pd.DataFrame(
+        {
+            "quantity": [q.quantity for q in labels], "regime": [q.regime for q in labels],
+            "ticker": [q.ticker for q in labels], "factor": [q.factor for q in labels],
+            "estimate": values, "se_obs": 0.05 + 0.01 * np.arange(len(labels)) % 0.03,
+        }
+    )  # fmt: skip
+    frame["se_rob"] = frame["se_obs"] * 1.05
+    return frame
+
+
+def test_the_rq1_table_adjusts_each_family_its_own_way() -> None:
+    est = fake_estimates(2, 197)
+    draws_ = est["estimate"].to_numpy() + est["se_obs"].to_numpy() * draws(197, (1999, len(est)), 1)
+    decisions = betas.rq1_decisions(est, draws_, 63, RQ1_PRIMARY, 0.10, 0.05)
+    table = betas.rq1_table(decisions, RQ1_PRIMARY, 0.05, 0.10)
+    assert not validate_frame(table, CSV_COLUMNS["{model}/rq1.csv"])
+    counts = table["family"].value_counts().to_dict()
+    assert counts == {"primary": 3, "level": 3, "dispersion": 1, "secondary": 8}
+    for family, adjust, level in (
+        ("primary", stats_mod.holm, 0.05),
+        ("secondary", stats_mod.benjamini_hochberg, 0.10),
+    ):
+        rows = table[table["family"] == family]
+        assert np.allclose(rows["p_adjusted"], adjust(rows["p_dec"].to_numpy(), level)[0])
+        assert np.allclose(rows["p_equiv_adjusted"], adjust(rows["p_equiv"].to_numpy(), level)[0])
+        expected = [
+            inference_boot.classify(a, b, level)
+            for a, b in zip(rows["p_adjusted"], rows["p_equiv_adjusted"], strict=True)
+        ]
+        assert list(rows["classification"]) == expected
+    level_rows = table[table["family"] == "level"]
+    assert (level_rows["alternative"] == "less").all() and (level_rows["null"] == 1.0).all()
+    assert level_rows["p_equiv"].isna().all()
+    top = est[(est["quantity"] == "beta_capm") & (est["regime"] == 1) & (est["ticker"] == "XLU")]
+    assert level_rows.iloc[0]["estimate"] == float(top["estimate"].iloc[0])
+    dispersion = table[table["family"] == "dispersion"].iloc[0]
+    assert dispersion["p_adjusted"] == dispersion["p_dec"] and np.isnan(dispersion["p_equiv"])
+
+
+def test_k_sensitivity_repeats_certified_fits_without_p_values() -> None:  # T50
+    def fake(K: int, link: str, certified: bool) -> em.FitResult:
+        spec = ModelSpec(K=K, N=4, F=2, scale_link=link)
+        cert = Certificate(1e-12, 1.0, 2.0, 2.0, 1, 0.0, {}, certified, "")
+        return em.FitResult(spec, random_params(spec, seed=K), 0.0, 0.0, None, None, cert, {})
+
+    fits = {"k1_shared": fake(1, "shared", True), "k2_shared": fake(2, "shared", True),
+            "k3_shared": fake(3, "shared", True), "k4_shared": fake(4, "shared", False),
+            "k2_independent": fake(2, "independent", True)}  # fmt: skip
+    estimates = {m: fake_estimates(f.spec.K, 198) for m, f in fits.items()}
+    eligible = {"k2_shared": True, "k3_shared": False}
+    table = betas.k_sensitivity(
+        fits,
+        estimates,
+        eligible,
+        "k2_shared",
+        "k3_shared",
+        RQ1_PRIMARY,
+        {"k2_shared": 63, "k3_shared": 63},
+    )
+    assert not validate_frame(table, CSV_COLUMNS["k_sensitivity.csv"])
+    assert sorted(table["model"].unique()) == ["k2_shared", "k3_shared"]
+    k3 = table[table["model"] == "k3_shared"]
+    assert k3["analysis"].all() and not k3["selected"].any() and not k3["eligible"].any()
+    assert table[table["model"] == "k2_shared"]["selected"].all()
+    disp = estimates["k3_shared"]
+    row = disp[disp["quantity"] == "log_dispersion"]
+    got = k3[k3["quantity"] == "log_dispersion"].iloc[0]
+    assert got["estimate"] == float(row["estimate"].iloc[0]) and got["se_rob"] == float(
+        row["se_rob"].iloc[0]
+    )
+    assert not {"p_dec", "p_boot", "p_rob", "rejected"} & set(table.columns)
+
+
+@pytest.mark.slow
+def test_the_log_dispersion_se_matches_its_monte_carlo_sd() -> None:  # T47 (slow)
+    spec = ModelSpec(K=2, N=6, F=2)
+    truth = random_params(spec, seed=199)
+    est = load_config("configs/default.toml").estimation
+    estimates, ses = [], []
+    for r in range(100):
+        f, y, _ = simulate.simulate(truth, spec, 2000, key_for(199, TEST, r))
+        panel = split_panel(f, y, 2000)
+        fit = em.fit(panel, spec, est, key_for(1, INIT, 2, 0, 0), warm_start=truth)
+        info = information.observed_information(fit, panel, None)
+        params = information.params_of(fit)
+
+        def log_d(e: jnp.ndarray, params: object = params) -> jnp.ndarray:
+            return betas.log_dispersion_ratio(moments.capm_beta(params(e), spec), 1, 0)
+
+        value, se, _ = information.delta_method(log_d, info)
+        estimates.append(float(value))
+        ses.append(float(se))
+    ratio = np.median(ses) / np.std(estimates, ddof=1)
+    print(
+        f"T47: median se_obs {np.median(ses):.4f}, "
+        f"MC sd {np.std(estimates, ddof=1):.4f}, ratio {ratio:.3f}"
+    )
+    assert abs(ratio - 1) <= 0.15

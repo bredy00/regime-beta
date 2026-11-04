@@ -9,6 +9,8 @@ import pandas as pd
 from scipy import linalg
 
 from regime_beta.core.arrays import PanelArrays
+from regime_beta.core.stats import benjamini_hochberg, holm
+from regime_beta.inference.bootstrap import classify, decide, decide_one_sided
 from regime_beta.inference.em import FitResult
 from regime_beta.model.moments import capm_beta, factor_moments
 
@@ -90,22 +92,98 @@ def log_dispersion_ratio(beta_capm: np.ndarray, top: int, bottom: int) -> float:
     """log of sd_i(beta_CAPM[top, i]) / sd_i(beta_CAPM[bottom, i]) over the sectors, standard
     deviations with ddof 0: below 0, sector betas are closer together in the most volatile
     regime (SPEC 8.8). Differentiable when written with jax.numpy. PLAN V4, test T47."""
-    raise NotImplementedError("evaluation.betas.log_dispersion_ratio (PLAN V4)")
+    beta = jnp.asarray(beta_capm)
+    return jnp.log(jnp.std(beta[top]) / jnp.std(beta[bottom]))
 
 
-def k_sensitivity(
-    fits: dict[str, FitResult],
-    estimates: dict[str, pd.DataFrame],
-    eligible: dict[str, bool],
-    selected: str,
-    analysis: str,
+RQ1_QUANTITIES = {
+    "delta_capm": "contrast_capm",
+    "delta_ff_mkt": "contrast_ff_mkt",
+    "beta_capm_top": "beta_capm",
+    "log_dispersion": "log_dispersion",
+}
+"""RQ1 statistic -> the estimates.csv quantity it reads (beta_capm in the top regime)."""
+
+
+def rq1_statistics(
+    estimates: pd.DataFrame, primary_family: tuple[str, ...]
+) -> list[tuple[str, str, str, int]]:
+    """(family, ticker, statistic, estimates row) of every RQ1 statistic of SPEC 8.8, in
+    report order: primary, level, dispersion, secondary."""
+    top = int(estimates["regime"].max())
+    quantity, ticker = estimates["quantity"].astype(str), estimates["ticker"].fillna("").astype(str)
+
+    def row(stat: str, name: str, regime: int = -1) -> int:
+        hits = np.flatnonzero(
+            (quantity == RQ1_QUANTITIES[stat]) & (ticker == name)
+            & (estimates["regime"].to_numpy() == regime)
+        )  # fmt: skip
+        if hits.size != 1:
+            raise ValueError(f"estimates hold {hits.size} rows for {stat} {name!r}")
+        return int(hits[0])
+
+    out = [("primary", t, "delta_capm", row("delta_capm", t)) for t in primary_family]
+    out += [("level", t, "beta_capm_top", row("beta_capm_top", t, top)) for t in primary_family]
+    out.append(("dispersion", "", "log_dispersion", row("log_dispersion", "")))
+    tickers = [t for t in ticker[quantity == "contrast_capm"]]
+    for stat in ("delta_capm", "delta_ff_mkt"):
+        out += [("secondary", t, stat, row(stat, t)) for t in tickers]
+    return out
+
+
+def rq1_decisions(
+    estimates: pd.DataFrame,
+    draws: np.ndarray,
+    df_rob: int,
+    primary_family: tuple[str, ...],
+    sesoi: float,
+    alpha: float,
 ) -> pd.DataFrame:
-    """Rows of k_sensitivity.csv (SPEC 8.8, 9.5): for every certified full-sample fit with the
-    analysis model's scale link and K >= 2, the estimate, se_obs and se_rob of every RQ1
-    statistic (contrasts, top-regime betas, log dispersion ratio), with its eligibility and
-    whether it is M_star (selected) or M_A (analysis). No p-values and no decisions: the table
-    shows whether the answer depends on K. PLAN V4, test T50."""
-    raise NotImplementedError("evaluation.betas.k_sensitivity (PLAN V4)")
+    """Unadjusted decision quantities of every RQ1 statistic (SPEC 7.8, 8.8): the difference
+    and equivalence tests and the exclusion bound for contrasts, the one-sided test of
+    beta < 1 for the level family, the difference test alone for the dispersion. draws are
+    the aligned bootstrap replicates, one column per estimates row."""
+    rows = []
+    for family, ticker, stat, i in rq1_statistics(estimates, primary_family):
+        est, se_obs, se_rob = (
+            float(estimates.iloc[i][c]) for c in ("estimate", "se_obs", "se_rob")
+        )
+        base = {"family": family, "ticker": ticker, "quantity": stat, "df_rob": int(df_rob)}
+        if family == "level":
+            one = decide_one_sided(est, draws[:, i], se_obs, se_rob, df_rob, 1.0)
+            rows.append(base | {
+                "estimate": est, "null": 1.0, "alternative": "less", "se_obs": se_obs,
+                "se_rob": se_rob, "se_boot": one.se_boot, "half_width": np.nan,
+                "p_boot": one.p_boot, "p_boot_mcse": one.p_boot_mcse, "p_rob": one.p_rob,
+                "p_dec": one.p_dec, "p_equiv_boot": np.nan, "p_equiv_rob": np.nan,
+                "p_equiv": np.nan, "exclusion_bound": np.nan,
+            })  # fmt: skip
+            continue
+        d = decide(est, draws[:, i], se_obs, se_rob, df_rob, sesoi, alpha)
+        equiv = family != "dispersion"
+        rows.append(base | {
+            "estimate": est, "null": 0.0, "alternative": "two-sided", "se_obs": se_obs,
+            "se_rob": se_rob, "se_boot": d.se_boot, "half_width": d.half_width,
+            "p_boot": d.p_boot, "p_boot_mcse": d.p_boot_mcse, "p_rob": d.p_rob, "p_dec": d.p_dec,
+            "p_equiv_boot": d.p_equiv_boot if equiv else np.nan,
+            "p_equiv_rob": d.p_equiv_rob if equiv else np.nan,
+            "p_equiv": d.p_equiv if equiv else np.nan,
+            "exclusion_bound": d.exclusion_bound if equiv else np.nan,
+        })  # fmt: skip
+    return pd.DataFrame(rows)
+
+
+def _thresholds(p: np.ndarray, level: float, method: str) -> np.ndarray:
+    """Each hypothesis's own threshold on the raw p scale: Holm level / (m - rank + 1), BH
+    rank level / m, or level alone."""
+    m = p.size
+    ranks = np.empty(m, dtype=np.int64)
+    ranks[np.argsort(p, kind="stable")] = np.arange(1, m + 1)
+    if method == "holm":
+        return level / (m - ranks + 1)
+    if method == "bh":
+        return ranks * level / m
+    return np.full(m, level)
 
 
 def rq1_table(
@@ -121,5 +199,86 @@ def rq1_table(
     - level family: beta_CAPM in the top regime of the defensive sectors against 1, one-sided,
       Holm;
     - dispersion: the log dispersion ratio, two-sided, alone.
-    PLAN V4."""
-    raise NotImplementedError("evaluation.betas.rq1_table (PLAN V4)")
+    PLAN V4.
+
+    decisions come from rq1_decisions. A decision is fragile when p_boot sets p_dec and lies
+    within two Monte Carlo standard errors of the hypothesis's own threshold (SPEC 7.8)."""
+    out = decisions.copy()
+    out["p_adjusted"] = np.nan
+    out["p_equiv_adjusted"] = np.nan
+    out["rejected"] = False
+    out["fragile"] = False
+    out["equivalent"] = False
+    out["classification"] = ""
+    rules = {"primary": ("holm", alpha), "level": ("holm", alpha), "dispersion": ("none", alpha),
+             "secondary": ("bh", fdr_q)}  # fmt: skip
+    for family, (method, level) in rules.items():
+        rows = (out["family"] == family).to_numpy()
+        if not rows.any():
+            continue
+        p = out.loc[rows, "p_dec"].to_numpy()
+        adjust = holm if method == "holm" else benjamini_hochberg
+        adjusted = p if method == "none" else adjust(p, level)[0]
+        out.loc[rows, "p_adjusted"] = adjusted
+        out.loc[rows, "rejected"] = adjusted <= level
+        binding = out.loc[rows, "p_boot"].to_numpy() >= out.loc[rows, "p_rob"].to_numpy()
+        gap = np.abs(p - _thresholds(p, level, method))
+        out.loc[rows, "fragile"] = binding & (gap <= 2 * out.loc[rows, "p_boot_mcse"].to_numpy())
+        if family in ("primary", "secondary"):
+            pe = out.loc[rows, "p_equiv"].to_numpy()
+            pe_adjusted = adjust(pe, level)[0]
+            out.loc[rows, "p_equiv_adjusted"] = pe_adjusted
+            out.loc[rows, "equivalent"] = pe_adjusted <= level
+            out.loc[rows, "classification"] = [
+                classify(a, b, level) for a, b in zip(adjusted, pe_adjusted, strict=True)
+            ]
+    columns = [
+        "family", "ticker", "quantity", "estimate", "null", "alternative", "se_obs", "se_rob",
+        "df_rob", "se_boot", "half_width", "p_boot", "p_boot_mcse", "p_rob", "p_dec",
+        "p_adjusted", "rejected", "fragile", "p_equiv_boot", "p_equiv_rob", "p_equiv",
+        "p_equiv_adjusted", "equivalent", "classification", "exclusion_bound",
+    ]  # fmt: skip
+    out = out[columns]
+    for column in ("family", "ticker", "quantity", "alternative", "classification"):
+        out[column] = out[column].astype("string")
+    for column in ("rejected", "fragile", "equivalent"):
+        out[column] = out[column].astype(bool)
+    return out.reset_index(drop=True)
+
+
+def k_sensitivity(
+    fits: dict[str, FitResult],
+    estimates: dict[str, pd.DataFrame],
+    eligible: dict[str, bool],
+    selected: str,
+    analysis: str,
+    primary_family: tuple[str, ...] = (),
+    df_rob: dict[str, int] | None = None,
+) -> pd.DataFrame:
+    """Rows of k_sensitivity.csv (SPEC 8.8, 9.5): for every certified full-sample fit with the
+    analysis model's scale link and K >= 2, the estimate, se_obs and se_rob of every RQ1
+    statistic (contrasts, top-regime betas, log dispersion ratio), with its eligibility and
+    whether it is M_star (selected) or M_A (analysis). No p-values and no decisions: the table
+    shows whether the answer depends on K. PLAN V4, test T50."""
+    link = fits[analysis].spec.scale_link
+    rows = []
+    for model in sorted(fits, key=lambda m: (fits[m].spec.K, m)):
+        fit = fits[model]
+        cert = fit.certificate
+        if fit.spec.K < 2 or fit.spec.scale_link != link or cert is None or not cert.certified:
+            continue
+        frame = estimates[model]
+        for family, ticker, stat, i in rq1_statistics(frame, primary_family):
+            rows.append({
+                "model": model, "K": fit.spec.K, "scale_link": link,
+                "eligible": bool(eligible.get(model, False)), "selected": model == selected,
+                "analysis": model == analysis, "family": family, "ticker": ticker,
+                "quantity": stat, "estimate": float(frame.iloc[i]["estimate"]),
+                "se_obs": float(frame.iloc[i]["se_obs"]), "se_rob": float(frame.iloc[i]["se_rob"]),
+                "df_rob": int((df_rob or {}).get(model, 0)),
+            })  # fmt: skip
+    out = pd.DataFrame(rows)
+    for column in ("model", "scale_link", "family", "ticker", "quantity"):
+        if column in out:
+            out[column] = out[column].astype("string")
+    return out
