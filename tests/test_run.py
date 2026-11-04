@@ -12,7 +12,7 @@ from regime_beta.experiment import artifacts, fitting, run
 
 
 @pytest.mark.slow
-def test_fit_and_bootstrap_write_valid_artifacts(tmp_path: Path) -> None:
+def test_fit_bootstrap_and_evaluate_write_valid_artifacts(tmp_path: Path) -> None:
     cfg = smoke_config(tmp_path)
     arrays = write_synthetic_panel(cfg, seed=170)
     out = run.fit(cfg)
@@ -42,6 +42,20 @@ def test_fit_and_bootstrap_write_valid_artifacts(tmp_path: Path) -> None:
         kept = boot["n_requested"] - boot["n_excluded"]
         if kept > 1:
             assert np.isfinite(draws.loc[draws["quantity"] == "beta_ff", "se_boot"]).all()
+    run.evaluate(cfg)
+    for name in ("oos/tests.csv", "oos/calibration.csv", "composition_breaks.csv",
+                 "k_sensitivity.csv", "oos/scores.parquet"):  # fmt: skip
+        assert (out / name).exists(), name
+    tests = artifacts.read_csv(out / "oos" / "tests.csv")
+    assert (tests["family"] == "primary").sum() == 2
+    for model in cfg.model_ids():
+        diag = artifacts.read_json(out / model / "diagnostics.json")
+        assert sum(diag["occupancy"]) == pytest.approx(arrays.T)
+        assert (out / model / "beta_paths.parquet").exists()
+    for model in run.boot_models(cfg, table):
+        rq1 = artifacts.read_csv(out / model / "rq1.csv")
+        assert set(rq1["family"]) == {"primary", "level", "dispersion", "secondary"}
+        assert artifacts.read_json(out / model / "diagnostics.json")["regime_source"] is not None
     write_synthetic_panel(cfg, seed=171)  # new data: bootstrap must refuse the old fit
     with pytest.raises(artifacts.StaleInputsError, match="fit"):
         run.bootstrap(cfg)

@@ -114,13 +114,13 @@ def ols_predictive(
 @partial(jax.jit, static_argnames=("spec",))
 def _hmm_pass(
     params: Params, F: jax.Array, Y: jax.Array, mask: jax.Array, spec: ModelSpec
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-    """(conditional scores, predicted and filtered probabilities, factor log-densities a) of
-    one forward-backward pass over the days before the mask ends."""
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """(conditional scores, predicted and filtered probabilities, factor log-densities a,
+    joint scores) of one forward-backward pass over the days before the mask ends."""
     post = posterior(params, F, Y, spec, mask)
     F0, Y0, keep = masked_data(F, Y, mask)
     a = jnp.where(keep[:, None], emission_logdens(params, F0, Y0, spec).a, 0.0)
-    return post.cond_score, post.predicted, post.filtered, a
+    return post.cond_score, post.predicted, post.filtered, a, post.joint_score
 
 
 def conditional_marginals(
@@ -175,11 +175,18 @@ class HMMForecaster:
             out[origin:end] = np.asarray(cond)[origin:end]
         return out
 
+    def joint_scores(self, panel: PanelArrays) -> np.ndarray:
+        """log p(f_t, y_t | I_t-1) on the scored days (SPEC 8.2, a diagnostic)."""
+        out = np.full(panel.T, np.nan)
+        for origin, end, _, (*_, joint) in self._passes(panel):
+            out[origin:end] = np.asarray(joint)[origin:end]
+        return out
+
     def marginal_pits(self, panel: PanelArrays) -> np.ndarray:
         from regime_beta.evaluation.calibration import hmm_marginal_pit
 
         out = np.full(panel.Y.shape, np.nan)
-        for origin, end, params, (_, pred, _, a) in self._passes(panel):
+        for origin, end, params, (_, pred, _, a, _) in self._passes(panel):
             loc, scale, df = conditional_marginals(params, self.spec, panel.F)
             pit = hmm_marginal_pit(np.asarray(pred), np.asarray(a), loc, scale, df, panel.Y)
             out[origin:end] = pit[origin:end]
@@ -187,7 +194,7 @@ class HMMForecaster:
 
     def market_beta_path(self, panel: PanelArrays, kind: str) -> np.ndarray:
         out = np.full(panel.Y.shape, np.nan)
-        for origin, end, params, (_, pred, filt, _) in self._passes(panel):
+        for origin, end, params, (_, pred, filt, _, _) in self._passes(panel):
             probs = np.asarray(filt if kind == "filtered" else pred)
             out[origin:end] = probs[origin:end] @ np.asarray(params.B[:, 1, :])
         return out

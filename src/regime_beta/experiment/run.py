@@ -24,7 +24,7 @@ from regime_beta.data.sources import (
     sha256_file,
 )
 from regime_beta.evaluation import selection
-from regime_beta.experiment import artifacts, fitting
+from regime_beta.experiment import artifacts, evaluating, fitting
 from regime_beta.inference import bootstrap as boot
 
 RAW_ROLES = ("etf_prices", "french_factors")
@@ -190,7 +190,42 @@ def evaluate(cfg: Config) -> Path:
     """Forecasters and their tests (Holm over the RQ3 primary pairs), calibration, beta paths,
     the RQ1 table (contrasts, levels, dispersion), regime diagnostics, regime source,
     composition breaks, episodes and the coherence check (SPEC 8.2 to 8.10). PLAN V7."""
-    raise NotImplementedError("experiment.run.evaluate (PLAN V7)")
+    started = time.perf_counter()
+    arrays, did, _ = _load(cfg)
+    artifacts.check_inputs(cfg, "fit", did)
+    artifacts.check_inputs(cfg, "bootstrap", did)
+    out = cfg.results_dir
+    table = artifacts.read_csv(out / "selection.csv")
+    records = {m: artifacts.read_json(out / m / "params.json") for m in sorted(set(table["model"]))}
+    scores, tests, calib, found, info = evaluating.forecasts(cfg, arrays, table, records)
+    artifacts.write_parquet(out / "oos" / "scores.parquet", scores)
+    artifacts.write_csv(out / "oos" / "tests.csv", tests)
+    artifacts.write_csv(out / "oos" / "calibration.csv", calib)
+    result = evaluating.evaluate_models(cfg, arrays, table, records)
+    m_a = result["m_a"]
+    if result["rq1"] is not None:
+        artifacts.write_csv(out / m_a / "rq1.csv", result["rq1"])
+    if result["k_sensitivity"] is not None:
+        artifacts.write_csv(out / "k_sensitivity.csv", result["k_sensitivity"])
+    artifacts.write_csv(out / "composition_breaks.csv", result["breaks"])
+    window = cfg.evaluation.rolling_window
+    for model, diag in result["diagnostics"].items():
+        if model == m_a:
+            diag["path_comparison"] = evaluating.path_comparisons(cfg, arrays, found)
+            diag["forecast_origins"] = info["origins"]
+        artifacts.write_json(out / model / "diagnostics.json", diag)
+        frame = evaluating.beta_path_frame(result["fits"][model], arrays, window)
+        artifacts.write_parquet(out / model / "beta_paths.parquet", frame)
+    print(f"evaluate: M_A {m_a or 'none'}{' (exploratory)' if result['exploratory'] else ''}; "
+          f"M_A_train {info['m_train'] or 'none'}; {len(tests)} forecast comparisons")  # fmt: skip
+    artifacts.write_inputs(cfg, "evaluate", did)
+    artifacts.update_manifest(
+        cfg, "evaluate",
+        {"m_a": m_a, "m_train": info["m_train"], "rq1_exploratory": result["exploratory"],
+         "rq3_exploratory": info["exploratory"]},
+    )  # fmt: skip
+    artifacts.record_timing(cfg, "evaluate", time.perf_counter() - started)
+    return out
 
 
 def verify(cfg: Config) -> list[str]:
