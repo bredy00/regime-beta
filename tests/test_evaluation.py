@@ -7,14 +7,17 @@ from dataclasses import replace
 
 import jax.numpy as jnp
 import numpy as np
+import pandas as pd
 import pytest
 from helpers import draws, random_params, spd
 from scipy import stats
 
 from regime_beta.config import load_config
+from regime_beta.core import stats as stats_mod
 from regime_beta.core.arrays import PanelArrays
 from regime_beta.core.keys import INIT, TEST, key_for
 from regime_beta.evaluation import forecast
+from regime_beta.experiment.schemas import CSV_COLUMNS, validate_frame
 from regime_beta.inference import em
 from regime_beta.inference.em import Certificate
 from regime_beta.model import likelihood, simulate
@@ -206,3 +209,37 @@ def test_without_a_regime_model_only_the_benchmarks_remain(
     labelled = forecast.build_forecasters(cfg, panel, fits, "k2_independent", exploratory=True)
     assert [fc.name for fc in labelled][:3] == ["hmm_frozen", "hmm_rolling", "static_rolling"]
     assert all(fc.exploratory for fc in labelled[:3]) and not labelled[3].exploratory
+
+
+# --- V2: forecast comparisons ----------------------------------------------------------------
+
+
+def test_compare_runs_the_score_tests_with_holm_and_episodes() -> None:
+    cfg = load_config("configs/default.toml")
+    dates = pd.bdate_range("2025-01-02", periods=300)
+    names = ["hmm_rolling", "ols126_t", "static_rolling", "hmm_frozen"]
+    base = draws(190, (300,), 1)
+    cs = {n: base + 0.05 * i + 0.3 * draws(190, (300,), 2 + i) for i, n in enumerate(names)}
+    scores = pd.concat(
+        [pd.DataFrame({"date": dates, "forecaster": n, "CS": v}) for n, v in cs.items()]
+    )
+    pairs = [*forecast.primary_pairs(126), ("hmm_frozen", "ols126_t")]
+    table = forecast.compare(scores, pairs, cfg)
+    assert list(table["family"]) == ["primary", "primary", "secondary"]
+    ev = cfg.evaluation
+    for i, (a, b) in enumerate(pairs):
+        direct = stats_mod.equal_score_test(
+            cs[a], cs[b], key_for(cfg.estimation.seed, TEST, i), ev.ewc_terms, ev.sb_resamples,
+            ev.sb_mean_block, ev.influence_days,
+        )  # fmt: skip
+        assert table.loc[i, "p_decision"] == direct.p_decision and table.loc[i, "n"] == 300
+    adjusted, _ = stats_mod.holm(table["p_decision"].to_numpy()[:2], 0.05)
+    assert np.allclose(table["p_adjusted"].to_numpy()[:2], adjusted)
+    assert np.isnan(table.loc[2, "p_adjusted"])
+    tariff = (dates >= "2025-02-20") & (dates <= "2025-04-08")
+    kept = stats_mod.equal_score_test(
+        cs["hmm_rolling"][~tariff], cs["ols126_t"][~tariff], key_for(cfg.estimation.seed, TEST, 0),
+        ev.ewc_terms, ev.sb_resamples, ev.sb_mean_block, ev.influence_days,
+    )  # fmt: skip
+    assert table.loc[0, "p_decision_ex_episodes"] == kept.p_decision
+    assert not validate_frame(table, CSV_COLUMNS["oos/tests.csv"])

@@ -19,7 +19,8 @@ from scipy import linalg, special, stats
 
 from regime_beta.config import Config
 from regime_beta.core.arrays import PanelArrays
-from regime_beta.core.keys import ROLLING, key_for
+from regime_beta.core.keys import ROLLING, TEST, key_for
+from regime_beta.core.stats import ScoreTest, equal_score_test, holm
 from regime_beta.inference import em
 from regime_beta.inference.em import FitResult
 from regime_beta.model.likelihood import PooledScale, emission_logdens, masked_data, posterior
@@ -333,8 +334,63 @@ def build_forecasters(
     return out
 
 
+def primary_pairs(window: int) -> list[tuple[str, str]]:
+    """PRIMARY_PAIRS with the rolling window filled in, e.g. ("hmm_rolling", "ols126_t")."""
+    return [
+        (a.replace("{W}", str(window)), b.replace("{W}", str(window))) for a, b in PRIMARY_PAIRS
+    ]
+
+
+def in_episodes(dates: np.ndarray, episodes: tuple) -> np.ndarray:
+    """True on days inside any episode (start and end included, SPEC 8.9)."""
+    days = np.asarray(dates).astype("datetime64[D]")
+    inside = np.zeros(days.shape, dtype=bool)
+    for ep in episodes:
+        inside |= (days >= np.datetime64(ep.start, "D")) & (days <= np.datetime64(ep.end, "D"))
+    return inside
+
+
 def compare(scores: pd.DataFrame, pairs: list[tuple[str, str]], cfg: Config) -> pd.DataFrame:
     """core.stats.equal_score_test for each (A, B) pair, plus the episode-excluded decision
     p-value; Holm over PRIMARY_PAIRS gives p_adjusted for the primary family (SPEC 8.5).
-    PLAN V2."""
-    raise NotImplementedError("evaluation.forecast.compare (PLAN V2)")
+    PLAN V2.
+
+    scores is long (date, forecaster, CS); each pair uses the days where both forecasters
+    have a score, and pair i uses the key key_for(seed, TEST, i). Rows follow
+    oos/tests.csv; secondary pairs have no adjusted p-value."""
+    ev = cfg.evaluation
+    wide = scores.pivot(index="date", columns="forecaster", values="CS")
+    primary = set(primary_pairs(ev.rolling_window))
+    rows = []
+    for i, (a, b) in enumerate(pairs):
+        both = wide[[a, b]].dropna()
+        key = key_for(cfg.estimation.seed, TEST, i)
+
+        def run(frame: pd.DataFrame, key: jax.Array = key, a: str = a, b: str = b) -> ScoreTest:
+            return equal_score_test(
+                frame[a].to_numpy(), frame[b].to_numpy(), key, ev.ewc_terms, ev.sb_resamples,
+                ev.sb_mean_block, ev.influence_days,
+            )  # fmt: skip
+
+        result = run(both)
+        calm = ~in_episodes(both.index.to_numpy(), ev.episodes)
+        p_ex = result.p_decision if calm.all() else run(both[calm]).p_decision
+        rows.append(
+            {
+                "family": "primary" if (a, b) in primary else "secondary",
+                "forecaster_a": a, "forecaster_b": b, "n": result.n,
+                "mean_diff": result.mean_diff, "p_adjusted": np.nan, "ewc_t": result.ewc_t,
+                "ewc_terms": result.ewc_terms, "p_ewc": result.p_ewc, "p_sb": result.p_sb,
+                "p_decision": result.p_decision, "nw_t": result.nw_t, "nw_lag": result.nw_lag,
+                "p_nw": result.p_nw, "influence_share": result.influence_share,
+                "p_decision_ex_episodes": p_ex,
+            }
+        )  # fmt: skip
+    frame = pd.DataFrame(rows)
+    is_primary = (frame["family"] == "primary").to_numpy() if len(frame) else np.zeros(0, bool)
+    if is_primary.any():
+        adjusted, _ = holm(frame.loc[is_primary, "p_decision"].to_numpy(), ev.alpha)
+        frame.loc[is_primary, "p_adjusted"] = adjusted
+    for column in ("family", "forecaster_a", "forecaster_b"):
+        frame[column] = frame[column].astype("string")
+    return frame
