@@ -30,9 +30,9 @@ from regime_beta.config import load_config
 from regime_beta.core.arrays import PanelArrays
 from regime_beta.core.keys import INIT, TEST, key_for
 from regime_beta.inference import em, refine
-from regime_beta.model import simulate
+from regime_beta.model import likelihood, simulate
 from regime_beta.model.likelihood import PooledScale
-from regime_beta.model.params import coordinate_names, to_unconstrained
+from regime_beta.model.params import coordinate_names, from_unconstrained, to_unconstrained
 from regime_beta.model.spec import ModelSpec
 
 DEFAULT_EST = load_config("configs/default.toml").estimation
@@ -422,3 +422,19 @@ def test_the_golden_fits_are_reproduced(link: str) -> None:  # T43
     assert fit.certificate.certified and stored["certified"]
     eta = np.asarray(to_unconstrained(fit.params, fit.spec))
     assert np.max(np.abs(eta - np.asarray(stored["eta"]))) <= 1e-7
+
+
+def test_the_blocked_hessian_equals_jax_hessian() -> None:  # SPEC 7.1, memory bound
+    spec = ModelSpec(K=2, N=3, F=2, scale_link="shared")
+    params = random_params(spec, seed=125)
+    f, y, _ = simulated(spec, 200, 125)
+    fit = em.fit_result(params, f, y, jnp.ones(200), spec, None, {"n_days": 200})
+    eta = np.asarray(to_unconstrained(params, spec))
+    free = np.array([i for i in range(eta.size) if i % 5 != 3])  # some coordinates held fixed
+    blocked = refine.Objective(fit, panel_of(f, y), None).information(eta, free)
+
+    def objective(e: jnp.ndarray) -> jnp.ndarray:
+        return likelihood.objective(from_unconstrained(e, spec), f, y, spec, None)
+
+    dense = -np.asarray(jax.hessian(objective)(jnp.asarray(eta)))[np.ix_(free, free)]
+    assert np.allclose(blocked, 0.5 * (dense + dense.T), rtol=1e-10, atol=1e-10)

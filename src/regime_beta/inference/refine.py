@@ -4,6 +4,7 @@ degeneracy (SPEC 6.5 to 6.9)."""
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import partial
 
 import jax
 import jax.numpy as jnp
@@ -47,7 +48,31 @@ def _eta_objective(
 
 
 _value_and_grad = jax.jit(jax.value_and_grad(_eta_objective), static_argnames=("spec",))
-_hessian = jax.jit(jax.hessian(_eta_objective), static_argnames=("spec",))
+_gradient = jax.grad(_eta_objective)
+HESSIAN_BLOCK = 32  # Hessian columns per forward-over-reverse pass, which bounds the memory
+
+
+@partial(jax.jit, static_argnames=("spec",))
+def _hessian_columns(
+    eta: jax.Array,
+    tangents: jax.Array,
+    F: jax.Array,
+    Y: jax.Array,
+    mask: jax.Array,
+    sigma0: PooledScale | None,
+    spec: ModelSpec,
+) -> jax.Array:
+    """(b, p) Hessian-vector products along b tangents, forward over reverse (SPEC 7.1).
+    jax.hessian takes every direction at once: about 4.4 MB each at K = 4 and the real
+    size, 2.8 GB in all, which ran out of memory."""
+
+    def along(v: jax.Array) -> jax.Array:
+        def grad(e: jax.Array) -> jax.Array:
+            return _gradient(e, F, Y, mask, sigma0, spec)
+
+        return jax.jvp(grad, (eta,), (v,))[1]
+
+    return jax.vmap(along)(tangents)
 
 
 class Objective:
@@ -66,11 +91,21 @@ class Objective:
         return float(v), np.asarray(g)
 
     def information(self, eta: np.ndarray, free: np.ndarray) -> np.ndarray:
-        """I = -d2 O / d eta2 on the free coordinates, symmetrised."""
-        h = np.asarray(
-            _hessian(jnp.asarray(eta), self.F, self.Y, self.mask, self.sigma0, spec=self.spec)
-        )
-        info = -h[np.ix_(free, free)]
+        """I = -d2 O / d eta2 on the free coordinates, symmetrised; only the free columns
+        are computed, HESSIAN_BLOCK at a time."""
+        free = np.asarray(free)
+        p = np.asarray(eta).size
+        rows = []
+        for start in range(0, free.size, HESSIAN_BLOCK):
+            chunk = free[start : start + HESSIAN_BLOCK]
+            tangents = np.zeros((HESSIAN_BLOCK, p))
+            tangents[np.arange(chunk.size), chunk] = 1.0
+            block = _hessian_columns(
+                jnp.asarray(eta), jnp.asarray(tangents), self.F, self.Y, self.mask,
+                self.sigma0, spec=self.spec,
+            )  # fmt: skip
+            rows.append(np.asarray(block)[: chunk.size][:, free])
+        info = -np.concatenate(rows) if rows else np.zeros((0, 0))
         return 0.5 * (info + info.T)
 
     def result(self, eta: np.ndarray, like: FitResult, **diagnostics: object) -> FitResult:
