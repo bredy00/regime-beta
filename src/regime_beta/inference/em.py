@@ -600,13 +600,7 @@ def fit(
     if ranking.order.size:  # SPEC 6.7 on the best optimum
         best = replace(best, free=refine.fix_flat_directions(best, panel, est, sigma0))
         best = refine.newton_refine(best, panel, est, sigma0)
-    competitive = [
-        {
-            "objective": pooled[int(i)].objective,
-            "params": permute(pooled[int(i)].params, _variance_order(pooled[int(i)], F, mask)),
-        }
-        for i in ranking.competitive
-    ]
+    competitive = [_ordered_optimum(pooled[int(i)], F, mask) for i in ranking.competitive]
     diagnostics = best.diagnostics | {
         "restarts": n_starts,
         "best_hits": ranking.best_hits,
@@ -616,9 +610,31 @@ def fit(
         "all_degenerate": not ranking.order.size,
         "long_objectives": [r.objective for r in pooled],
         "competitive": competitive,
+        "V_f": _regime_factor_cov(best, F, mask),
     }
     certificate = refine.certify(best, panel, est, sigma0)
     return replace(best, certificate=certificate, diagnostics=diagnostics)
+
+
+def _regime_factor_cov(fit: FitResult, F: jax.Array, mask: jax.Array) -> np.ndarray | None:
+    """The gamma-weighted regime factor covariances of SPEC 5.9 without the factor block,
+    which the CAPM betas then need (None with the factor block)."""
+    if fit.spec.factor_block:
+        return None
+    return np.asarray(factor_moments(fit.posterior.gamma, F, mask)[1])
+
+
+def _ordered_optimum(fit: FitResult, F: jax.Array, mask: jax.Array) -> dict[str, object]:
+    """A competitive optimum for the answer-stability check (SPEC 6.3 step 9): its
+    objective, its parameters ordered by its own market variances, and its V_f of SPEC 5.9
+    in the same order when there is no factor block."""
+    perm = _variance_order(fit, F, mask)
+    v_f = _regime_factor_cov(fit, F, mask)
+    return {
+        "objective": fit.objective,
+        "params": permute(fit.params, perm),
+        "V_f": None if v_f is None else v_f[perm],
+    }
 
 
 def _variance_order(fit: FitResult, F: jax.Array, mask: jax.Array) -> np.ndarray:
