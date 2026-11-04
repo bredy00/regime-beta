@@ -12,7 +12,8 @@ import pytest
 from helpers import CONFIGURATIONS, PARAMETER_TABLE, draws, random_params, spd
 
 from regime_beta.config import load_config
-from regime_beta.model import likelihood
+from regime_beta.core.keys import TEST, key_for
+from regime_beta.model import likelihood, simulate
 from regime_beta.model import params as params_mod
 from regime_beta.model.spec import ModelSpec
 
@@ -290,3 +291,70 @@ def test_objective_gradient_matches_richardson_differences(link: str) -> None:  
 
         richardson = (4 * central(h / 2) - central(h)) / 3
         assert abs(exact - richardson) <= 1e-7 * abs(exact)
+
+
+# --- M5: simulation ------------------------------------------------------------------------
+
+
+def test_simulate_is_deterministic_and_well_formed() -> None:
+    spec = ModelSpec(K=3, N=3, F=2)
+    params = random_params(spec, seed=60)
+    f1, y1, s1 = simulate.simulate(params, spec, 500, key_for(60, TEST, 1))
+    f2, y2, s2 = simulate.simulate(params, spec, 500, key_for(60, TEST, 1))
+    assert f1.shape == (500, 2) and y1.shape == (500, 3) and s1.shape == (500,)
+    assert f1.dtype == jnp.float64 and y1.dtype == jnp.float64
+    assert np.array_equal(np.asarray(f1), np.asarray(f2)) and np.array_equal(
+        np.asarray(s1), np.asarray(s2)
+    )
+    assert set(np.unique(np.asarray(s1))) <= {0, 1, 2}
+
+
+def test_simulated_regimes_and_covariances_match_the_model() -> None:
+    spec = ModelSpec(K=2, N=3, F=2)
+    params = random_params(spec, seed=61)._replace(
+        nu_f=jnp.asarray([9.0, 7.0]), nu_e=jnp.asarray([8.0, 10.0])
+    )
+    f, y, s = (
+        np.asarray(x) for x in simulate.simulate(params, spec, 200_000, key_for(61, TEST, 1))
+    )
+    stationary = np.asarray(params_mod.stationary_distribution(params.A))
+    assert np.allclose(np.bincount(s, minlength=2) / len(s), stationary, atol=0.03)
+    x = np.hstack([np.ones((len(f), 1)), f])
+    for k in range(2):
+        on = s == k
+        nu_f, nu_e = float(params.nu_f[k]), float(params.nu_e[k])
+        v_f = np.asarray(params.sigma_f[k]) * nu_f / (nu_f - 2)
+        assert np.allclose(np.cov(f[on].T), v_f, rtol=0.06, atol=0.02)
+        resid = y[on] - x[on] @ np.asarray(params.B[k])
+        v_e = np.asarray(params.sigma_e[k]) * nu_e / (nu_e - 2)
+        assert np.allclose(np.cov(resid.T), v_e, rtol=0.06, atol=0.02)
+
+
+def scale_coupling(link: str) -> float:
+    spec = ModelSpec(K=1, N=3, F=2, scale_link=link)
+    params = random_params(spec, seed=62)
+    params = params._replace(
+        nu_e=jnp.asarray([5.0]), nu_f=jnp.asarray([5.0]) if link == "independent" else params.nu_f
+    )
+    f, y, _ = simulate.simulate(params, spec, 100_000, key_for(62, TEST, 2))
+    em = likelihood.emission_logdens(params, f, y, spec)
+    return float(
+        np.corrcoef(np.log(np.asarray(em.delta_f[:, 0])), np.log(np.asarray(em.delta_e[:, 0])))[
+            0, 1
+        ]
+    )
+
+
+def test_a_shared_scale_couples_the_two_blocks() -> None:
+    assert scale_coupling("shared") > 0.1
+    assert abs(scale_coupling("independent")) < 0.02
+
+
+def test_beta_only_simulation_is_conditional_on_the_given_factors() -> None:
+    spec = ModelSpec(K=2, N=3, F=2, factor_block=False)
+    params = random_params(spec, seed=63)
+    given = jnp.asarray(draws(63, (300, 2)))
+    f, y, _ = simulate.simulate(params, spec, 300, key_for(63, TEST, 1), F_given=given)
+    assert np.array_equal(np.asarray(f), np.asarray(given)) and y.shape == (300, 3)
+    with pytest.raises(ValueError, match="F_given"):
+        simulate.simulate(params, spec, 300, key_for(63, TEST, 1))
