@@ -50,7 +50,7 @@ _value_and_grad = jax.jit(jax.value_and_grad(_eta_objective), static_argnames=("
 _hessian = jax.jit(jax.hessian(_eta_objective), static_argnames=("spec",))
 
 
-class _Problem:
+class Objective:
     """O(eta) of one fit on its masked sample, as NumPy values for SciPy."""
 
     def __init__(self, fit: FitResult, panel: PanelArrays, sigma0: PooledScale | None) -> None:
@@ -121,7 +121,7 @@ def polish(
     Starts from the EM point with every nu at a bound moved inside (SPEC 6.5), then
     re-applies the boundary rules once and records what they newly fix in
     diagnostics["newly_fixed"]; "polish_rejected" flags a rejected result."""
-    problem = _Problem(fit, panel, sigma0)
+    problem = Objective(fit, panel, sigma0)
     free = _free(fit)
     start = replace(fit, params=clamp_nu(fit.params, fit.spec, est.bound_margin), free=free)
     eta0 = np.asarray(to_unconstrained(start.params, fit.spec))
@@ -186,7 +186,7 @@ def fix_flat_directions(
     A coordinate dominates when it carries more than 0.9 of the unit eigenvector's length
     (|v_i| > 0.9). At most 10 coordinates are fixed; if the weakest direction is spread over
     several coordinates the rule stops and certify reports the fit as uncertified."""
-    problem = _Problem(fit, panel, sigma0)
+    problem = Objective(fit, panel, sigma0)
     free = _free(fit)
     eta = np.asarray(to_unconstrained(fit.params, fit.spec))
     mask = free.mask.copy()
@@ -217,7 +217,7 @@ def newton_refine(
     Each step solves I d = g by Cholesky and halves t from 1 while the objective drops by
     more than 1e-12 in relative terms. Stops early when I is not positive definite or no
     step length is acceptable. diagnostics["newton_steps"] counts the accepted steps."""
-    problem = _Problem(fit, panel, sigma0)
+    problem = Objective(fit, panel, sigma0)
     free = _free(fit)
     idx = np.flatnonzero(free.mask)
     eta = np.asarray(to_unconstrained(fit.params, fit.spec))
@@ -292,7 +292,7 @@ def certify(
 
     An information matrix that is not positive definite or too ill-conditioned is reported
     with the three largest coordinates of its weakest eigenvector."""
-    problem = _Problem(fit, panel, sigma0)
+    problem = Objective(fit, panel, sigma0)
     free = _free(fit)
     idx = np.flatnonzero(free.mask)
     names = coordinate_names(fit.spec)

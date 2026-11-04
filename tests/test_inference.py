@@ -18,7 +18,9 @@ from helpers import (
     draws,
     golden_fit,
     golden_panel,
+    panel_of,
     random_params,
+    simulated,
     spd,
     uniforms,
 )
@@ -34,12 +36,6 @@ from regime_beta.model.params import coordinate_names, to_unconstrained
 from regime_beta.model.spec import ModelSpec
 
 DEFAULT_EST = load_config("configs/default.toml").estimation
-
-
-def simulated(spec: ModelSpec, days: int, seed: int) -> tuple[jnp.ndarray, jnp.ndarray, np.ndarray]:
-    truth = random_params(spec, seed=seed)
-    f, y, s = simulate.simulate(truth, spec, days, key_for(seed, TEST, 1))
-    return f, y, np.asarray(s)
 
 
 # --- E1: E-step and M-step (T5, T7, T22) ---------------------------------------------------
@@ -163,14 +159,6 @@ def test_batched_step_equals_single_steps() -> None:
 
 
 # --- E2: start candidates and the EM loop ----------------------------------------------------
-
-
-def panel_of(f: jnp.ndarray, y: jnp.ndarray) -> PanelArrays:
-    days = f.shape[0]
-    dates = np.arange(days).astype("datetime64[D]")
-    return PanelArrays(
-        dates, np.asarray(f), np.asarray(y), np.zeros(days, bool), ("f0", "f1"), ("a", "b", "c")
-    )
 
 
 def test_volatility_and_random_candidates() -> None:

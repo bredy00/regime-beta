@@ -13,6 +13,7 @@ from regime_beta.config import EstimationConfig, load_config
 from regime_beta.core.arrays import PanelArrays
 from regime_beta.core.keys import INIT, TEST, key_for
 from regime_beta.inference import em
+from regime_beta.model import simulate
 from regime_beta.model.params import Params
 from regime_beta.model.spec import ModelSpec
 
@@ -116,3 +117,17 @@ def golden_fit(panel: PanelArrays, link: str) -> em.FitResult:
             panel, spec, est, key_for(est.seed, INIT, k, link_id, 0), previous=previous
         )
     return previous
+
+
+def panel_of(f: jnp.ndarray, y: jnp.ndarray) -> PanelArrays:
+    days = f.shape[0]
+    dates = np.arange(days).astype("datetime64[D]")
+    return PanelArrays(
+        dates, np.asarray(f), np.asarray(y), np.zeros(days, bool), ("f0", "f1"), ("a", "b", "c")
+    )
+
+
+def simulated(spec: ModelSpec, days: int, seed: int) -> tuple[jnp.ndarray, jnp.ndarray, np.ndarray]:
+    truth = random_params(spec, seed=seed)
+    f, y, s = simulate.simulate(truth, spec, days, key_for(seed, TEST, 1))
+    return f, y, np.asarray(s)
