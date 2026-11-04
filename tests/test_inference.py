@@ -4,6 +4,7 @@ and certificate (T18, T32), the fit driver (T8, T9) and golden fits (T43)."""
 from __future__ import annotations
 
 import itertools
+import json
 from dataclasses import replace
 
 import jax
@@ -11,7 +12,16 @@ import jax.numpy as jnp
 import numpy as np
 import pandas as pd
 import pytest
-from helpers import draws, random_params, spd, uniforms
+from helpers import (
+    GOLDEN,
+    GOLDEN_LINKS,
+    draws,
+    golden_fit,
+    golden_panel,
+    random_params,
+    spd,
+    uniforms,
+)
 from scipy import optimize
 
 from regime_beta.config import load_config
@@ -20,7 +30,7 @@ from regime_beta.core.keys import INIT, TEST, key_for
 from regime_beta.inference import em, refine
 from regime_beta.model import simulate
 from regime_beta.model.likelihood import PooledScale
-from regime_beta.model.params import coordinate_names
+from regime_beta.model.params import coordinate_names, to_unconstrained
 from regime_beta.model.spec import ModelSpec
 
 DEFAULT_EST = load_config("configs/default.toml").estimation
@@ -411,3 +421,16 @@ def test_too_few_best_hits_trigger_one_escalation_round() -> None:  # SPEC 6.3 s
     assert fit.diagnostics["escalated"] and fit.diagnostics["restarts"] == 4 + 8
     hits = fit.diagnostics["best_hits"]
     assert hits <= 6 and fit.diagnostics["reliable"] == (hits >= 5)
+
+
+# --- E5: golden fits (T43) -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("link", GOLDEN_LINKS)
+def test_the_golden_fits_are_reproduced(link: str) -> None:  # T43
+    stored = json.loads((GOLDEN / f"fit_{link}.json").read_text(encoding="utf-8"))
+    fit = golden_fit(golden_panel(link), link)
+    assert fit.spec.name == stored["model"] and coordinate_names(fit.spec) == stored["names"]
+    assert fit.certificate.certified and stored["certified"]
+    eta = np.asarray(to_unconstrained(fit.params, fit.spec))
+    assert np.max(np.abs(eta - np.asarray(stored["eta"]))) <= 1e-7

@@ -2,15 +2,26 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from pathlib import Path
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from regime_beta.core.keys import TEST, key_for
+from regime_beta.config import EstimationConfig, load_config
+from regime_beta.core.arrays import PanelArrays
+from regime_beta.core.keys import INIT, TEST, key_for
+from regime_beta.inference import em
 from regime_beta.model.params import Params
 from regime_beta.model.spec import ModelSpec
 
 EMPTY = jnp.zeros((0,))
+GOLDEN = Path(__file__).resolve().parent / "golden"
+GOLDEN_SEED = 20261104
+GOLDEN_DAYS = 500
+GOLDEN_LINKS = ("independent", "shared")
+GOLDEN_ESTIMATION = {"n_short": 16, "n_long": 4}  # default settings otherwise
 
 
 def draws(seed: int, shape: tuple[int, ...], *ids: int) -> np.ndarray:
@@ -79,3 +90,29 @@ PARAMETER_TABLE = {
     "diagonal residual covariance, independent scales": (99, 200, 303, 408),
     "Gaussian tails": (152, 306, 462, 620),
 }
+
+
+def golden_estimation() -> EstimationConfig:
+    return replace(load_config("configs/default.toml").estimation, **GOLDEN_ESTIMATION)
+
+
+def golden_panel(link: str) -> PanelArrays:
+    """The committed simulated panel of T43 for one scale link: columns f0, f1, a, b, c."""
+    data = np.loadtxt(GOLDEN / f"panel_{link}.csv", delimiter=",", skiprows=1)
+    days = data.shape[0]
+    dates = np.arange(days).astype("datetime64[D]")
+    no_test = np.zeros(days, dtype=bool)
+    return PanelArrays(dates, data[:, :2], data[:, 2:], no_test, ("f0", "f1"), ("a", "b", "c"))
+
+
+def golden_fit(panel: PanelArrays, link: str) -> em.FitResult:
+    """K = 1, then K = 2 with the K = 1 fit for its split candidates (SPEC 6.3, T43)."""
+    est = golden_estimation()
+    link_id = GOLDEN_LINKS.index(link)
+    previous = None
+    for k in (1, 2):
+        spec = ModelSpec(K=k, N=3, F=2, scale_link=link)
+        previous = em.fit(
+            panel, spec, est, key_for(est.seed, INIT, k, link_id, 0), previous=previous
+        )
+    return previous

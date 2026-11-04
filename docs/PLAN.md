@@ -113,7 +113,7 @@ Files: `inference/em.py`, `inference/refine.py`, `tests/test_inference.py`, `tes
   - `certify` (SPEC 6.8);
   - degeneracy (SPEC 6.9).
 - [x] **E4** `fit(panel, spec, est, key, sigma0, warm_start, previous, n_days)` (SPEC 9.3), fitting K in increasing order so split candidates exist; regimes ordered for reporting (SPEC 6.10).
-- [ ] **E5** Golden fits (SPEC 11, T43): simulate one small panel per scale link with a fixed key and save it to `tests/golden/`. Fit each, save the certified η, and commit both. From now on any change that moves a golden fit by more than 1e-7 must be explained in the commit message.
+- [x] **E5** Golden fits (SPEC 11, T43): simulate one small panel per scale link with a fixed key and save it to `tests/golden/`. Fit each, save the certified η, and commit both. From now on any change that moves a golden fit by more than 1e-7 must be explained in the commit message.
 
 Done when: T7, T8, T9, T18, T32 and T43 pass, and a full `fit` on simulated K = 2 data with T = 3,000 takes under a minute and ends with max|grad| below 1e-9.
 
