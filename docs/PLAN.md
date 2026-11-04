@@ -65,7 +65,7 @@ Files: `core/linalg.py`, `core/student_t.py`, `core/hmm.py`, `core/stats.py`, `t
 
 - [x] **C1** `linalg`: Cholesky with a clear error, log-determinant, Mahalanobis distances by triangular solve, `tril_to_vec` and `vec_to_tril`, `weakest_direction`, condition number.
 - [x] **C2** `student_t`: t and Gaussian log-densities, the conditional t of a shared scale, t-weights, `update_nu` by 80-step bisection (SPEC 4.2, 6.2). Tests T4, T6 and T30.
-- [ ] **C3** `hmm.posterior`: scaled forward–backward with uniform π, γ, ξ, filtered and predicted probabilities, joint and conditional scores, path entropy (SPEC 6.1); `viterbi`. Tests T1, T2, T3, T14, T15. Leave `ffbs` raising NotImplementedError for Stage 2.
+- [x] **C3** `hmm.posterior`: scaled forward–backward with uniform π, γ, ξ, filtered and predicted probabilities, joint and conditional scores, path entropy (SPEC 6.1); `viterbi`. Tests T1, T2, T3, T14, T15. Leave `ffbs` raising NotImplementedError for Stage 2.
 - [ ] **C4** `stats`: Newey–West and EWC long-run variances, stationary-bootstrap indices, `equal_score_test`, Holm, Benjamini–Hochberg with the convention "reject when p <= alpha" (SPEC 2, 8.5, 8.8). Tests T23 and T24.
 
 Done when: T1 to T4, T6, T14, T15, T23, T24 and T30 pass, and everything in `core` jit-compiles.

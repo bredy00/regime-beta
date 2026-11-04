@@ -3,13 +3,16 @@
 
 from __future__ import annotations
 
+import itertools
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 from scipy import stats
+from scipy.special import logsumexp
 
-from regime_beta.core import linalg, student_t
+from regime_beta.core import hmm, linalg, student_t
 from regime_beta.core.keys import TEST, key_for
 
 
@@ -163,3 +166,137 @@ def test_student_t_jit_compiles() -> None:
     jax.jit(student_t.logpdf_gauss)(e, low)
     jax.jit(student_t.logpdf_t_conditional, static_argnums=4)(e, low, 5.0, jnp.ones(4), 2)
     jax.jit(student_t.t_weights, static_argnums=2)(jnp.ones(4), 5.0, 3)
+
+
+# --- C3: HMM recursion (T1, T2, T3, T14, T15) ----------------------------------------------------
+
+
+def hmm_case(seed: int, n_days: int = 6, k: int = 3) -> tuple[np.ndarray, ...]:
+    """Uniform pi, a random positive transition matrix and emissions near -400 nats."""
+    raw = np.exp(draws(seed, (k, k), 1))
+    trans = raw / raw.sum(axis=1, keepdims=True)
+    a = -200.0 + 3.0 * draws(seed, (n_days, k), 2)
+    c = -200.0 + 3.0 * draws(seed, (n_days, k), 3)
+    return np.full(k, 1.0 / k), trans, a, c
+
+
+def path_log_probs(pi: np.ndarray, trans: np.ndarray, log_b: np.ndarray) -> tuple[list, np.ndarray]:
+    n_days, k = log_b.shape
+    paths = list(itertools.product(range(k), repeat=n_days))
+    lp = np.array(
+        [
+            np.log(pi[p[0]]) + log_b[0, p[0]]
+            + sum(np.log(trans[p[t - 1], p[t]]) + log_b[t, p[t]] for t in range(1, n_days))
+            for p in paths
+        ]
+    )  # fmt: skip
+    return paths, lp
+
+
+def brute_force(pi, trans, a, c):  # noqa: ANN001, ANN201
+    n_days, k = a.shape
+    paths, lp = path_log_probs(pi, trans, a + c)
+    loglik = logsumexp(lp)
+    w = np.exp(lp - loglik)
+    gamma, xi = np.zeros((n_days, k)), np.zeros((n_days - 1, k, k))
+    for wi, p in zip(w, paths, strict=True):
+        for t in range(n_days):
+            gamma[t, p[t]] += wi
+        for t in range(n_days - 1):
+            xi[t, p[t], p[t + 1]] += wi
+    entropy = -np.sum(w * np.log(w))
+    best = np.array(paths[int(np.argmax(lp))])
+    return loglik, gamma, xi, entropy, best
+
+
+def brute_predicted(pi, trans, log_b, t):  # noqa: ANN001, ANN201
+    """P(S_t = k | emissions of days before t) by enumerating the earlier paths."""
+    if t == 0:
+        return pi
+    paths, lp = path_log_probs(pi, trans, log_b[:t])
+    joint = np.zeros(len(pi))
+    for lpi, p in zip(lp, paths, strict=True):
+        joint += np.exp(lpi - lp.max()) * trans[p[-1]]
+    return joint / joint.sum()
+
+
+def run_posterior(pi, trans, a, c) -> hmm.Posterior:  # noqa: ANN001
+    return hmm.posterior(*(jnp.asarray(x) for x in (pi, trans, a, c)))
+
+
+def test_forward_backward_matches_brute_force() -> None:  # T1
+    pi, trans, a, c = hmm_case(20)
+    post = run_posterior(pi, trans, a, c)
+    loglik, gamma, xi, _, _ = brute_force(pi, trans, a, c)
+    assert abs(float(post.loglik) - loglik) <= 1e-10 * abs(loglik)
+    assert np.allclose(np.asarray(post.gamma), gamma, rtol=0, atol=1e-10)
+    assert np.allclose(np.asarray(post.xi), xi, rtol=0, atol=1e-10)
+    assert float(np.sum(np.asarray(post.joint_score))) == pytest.approx(
+        float(post.loglik), rel=1e-14
+    )
+
+
+def test_normalisation() -> None:  # T2
+    pi, trans, a, c = hmm_case(21, n_days=8)
+    post = run_posterior(pi, trans, a, c)
+    gamma, xi = np.asarray(post.gamma), np.asarray(post.xi)
+    assert np.allclose(gamma.sum(axis=1), 1, atol=1e-12) and np.allclose(trans.sum(axis=1), 1)
+    assert np.allclose(xi.sum(axis=(1, 2)), 1, atol=1e-12)
+    assert np.allclose(xi.sum(axis=2), gamma[:-1], atol=1e-12)
+    assert np.allclose(xi.sum(axis=1), gamma[1:], atol=1e-12)
+    for probs in (np.asarray(post.filtered), np.asarray(post.predicted)):
+        assert np.allclose(probs.sum(axis=1), 1, atol=1e-12)
+
+
+def test_forward_pass_is_causal() -> None:  # T3
+    pi, trans, a, c = hmm_case(22, n_days=8)
+    before = run_posterior(pi, trans, a, c)
+    a2, c2 = a.copy(), c.copy()
+    a2[4:] += draws(22, (4, 3), 9) * 50
+    c2[4:] -= 7.0
+    after = run_posterior(pi, trans, a2, c2)
+    for field in ("joint_score", "cond_score", "filtered", "predicted"):
+        assert np.array_equal(
+            np.asarray(getattr(before, field))[:4], np.asarray(getattr(after, field))[:4]
+        )
+
+
+def test_conditional_score_matches_brute_force() -> None:  # T14
+    pi, trans, a, c = hmm_case(23)
+    post = run_posterior(pi, trans, a, c)
+    log_b = a + c
+    for t in range(a.shape[0]):
+        pred = brute_predicted(pi, trans, log_b, t)
+        expected = logsumexp(np.log(pred) + log_b[t]) - logsumexp(np.log(pred) + a[t])
+        assert float(post.cond_score[t]) == pytest.approx(expected, abs=1e-10)
+        assert np.allclose(np.asarray(post.predicted)[t], pred, atol=1e-12)
+
+
+def test_path_entropy_matches_brute_force() -> None:  # T15
+    pi, trans, a, c = hmm_case(24)
+    _, _, _, entropy, _ = brute_force(pi, trans, a, c)
+    assert float(run_posterior(pi, trans, a, c).entropy) == pytest.approx(entropy, abs=1e-10)
+
+
+def test_viterbi_finds_the_most_likely_path() -> None:
+    pi, trans, a, c = hmm_case(25)
+    *_, best = brute_force(pi, trans, a, c)
+    path = hmm.viterbi(jnp.asarray(pi), jnp.asarray(trans), jnp.asarray(a + c))
+    assert np.array_equal(np.asarray(path), best)
+
+
+def test_masked_days_leave_the_real_days_unchanged() -> None:
+    pi, trans, a, c = hmm_case(26, n_days=7)
+    full = run_posterior(pi, trans, a, c)
+    padded = run_posterior(
+        pi, trans, np.vstack([a, np.zeros((3, 3))]), np.vstack([c, np.zeros((3, 3))])
+    )
+    assert float(padded.loglik) == pytest.approx(float(full.loglik), rel=1e-14)
+    assert np.allclose(np.asarray(padded.gamma)[:7], np.asarray(full.gamma), atol=1e-14)
+    assert np.allclose(np.asarray(padded.xi)[:6], np.asarray(full.xi), atol=1e-14)
+
+
+def test_hmm_jit_compiles() -> None:
+    pi, trans, a, c = hmm_case(27)
+    jax.jit(hmm.posterior)(*(jnp.asarray(x) for x in (pi, trans, a, c)))
+    jax.jit(hmm.viterbi)(jnp.asarray(pi), jnp.asarray(trans), jnp.asarray(a + c))
