@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import NamedTuple
 
@@ -24,7 +24,8 @@ from regime_beta.model.likelihood import (
     masked_data,
     penalty,
 )
-from regime_beta.model.params import FreeMask, Params
+from regime_beta.model.moments import factor_moments
+from regime_beta.model.params import FreeMask, Params, order_regimes, permute
 from regime_beta.model.spec import ModelSpec
 
 
@@ -490,6 +491,7 @@ def fit(
     warm_start: Params | None = None,
     previous: FitResult | None = None,
     n_days: int | None = None,
+    restarts: int = 0,
 ) -> FitResult:
     """Small-EM of SPEC 6.3 and the EM loop of 6.4, then refinement and certification.
 
@@ -510,7 +512,104 @@ def fit(
     - the best optimum gets the flat-direction rule, Newton refinement and certificate
       (SPEC 6.7, 6.8), and regimes are ordered for reporting (SPEC 6.10).
 
-    With warm_start, runs EM from it instead (bootstrap replicates, rolling origins). K = 1
-    uses a single run and is always reliable. PLAN E4, E5.
+    With warm_start, runs EM from it and from ``restarts`` random paths keyed by
+    fold_in(key, c) instead, keeping the best non-degenerate run (rolling origins, SPEC 8.4,
+    with key = key_for(seed, ROLLING, K, link_id, j)). K = 1 uses a single run and is always
+    reliable. The regimes are ordered before the flat-direction rule, so the free mask and
+    the certificate refer to the reported order. If every run is degenerate, the best of
+    them is returned uncertified with diagnostics["all_degenerate"]. PLAN E4, E5.
     """
-    raise NotImplementedError("inference.em.fit (PLAN E4)")
+    from regime_beta.inference import refine  # refine imports this module
+
+    n = panel.T if n_days is None else n_days
+    F, Y = jnp.asarray(panel.F), jnp.asarray(panel.Y)
+    mask = day_mask(panel.T, n)
+
+    def finish(runs: BatchRuns, i: int) -> FitResult:
+        """Step 7 of SPEC 6.3 for one long run: the boundary rules, then the polish."""
+        diagnostics = {
+            "n_days": n,
+            "iterations": int(runs.iterations[i]),
+            "converged": bool(runs.converged[i]),
+        }
+        params = jax.tree.map(lambda x: x[i], runs.params)
+        run = fit_result(params, F, Y, mask, spec, sigma0, diagnostics)
+        run = replace(run, free=refine.apply_boundary_rules(run, est))
+        return refine.polish(run, panel, est, sigma0) if np.isfinite(run.objective) else run
+
+    def rank(pooled: list[FitResult]) -> Ranking:
+        degenerate = np.array([refine.degeneracy(r, est) != "" for r in pooled])
+        return rank_optima(np.array([r.objective for r in pooled]), degenerate, est)
+
+    escalated = False
+    if warm_start is not None:
+        starts = jax.tree.map(lambda x: x[None], warm_start)
+        if restarts and spec.K > 1:
+            paths = np.stack(
+                [
+                    random_path(jax.random.fold_in(key, c), n, spec.K, est.init_persistence)
+                    for c in range(restarts)
+                ]
+            )
+            paths = np.pad(paths, ((0, 0), (0, panel.T - n)))
+            randoms = params_from_paths(jnp.asarray(paths), F, Y, mask, sigma0, spec=spec)
+            starts = jax.tree.map(lambda w, r: jnp.concatenate([w, r]), starts, randoms)
+        runs = run_batch(starts, F, Y, mask, spec, sigma0, est.em_max_iter, est.em_tol)
+        pooled = [finish(runs, i) for i in range(runs.objective.shape[0])]
+        n_starts = len(pooled)
+        ranking = rank(pooled)
+    else:
+        pooled, n_starts = [], 0
+        for round_ in (0, 1):
+            if round_ == 1:
+                if spec.K == 1 or ranking.best_hits >= est.min_best_hits:
+                    break
+                escalated = True
+            scale = 1 + round_
+            round_key = jax.random.fold_in(key, round_)
+            runs = small_em_round(panel, spec, est, round_key, sigma0, previous, n, scale)
+            pooled += [finish(runs, i) for i in range(runs.objective.shape[0])]
+            n_starts += 1 if spec.K == 1 else scale * est.n_short
+            ranking = rank(pooled)
+
+    if ranking.order.size:
+        best = pooled[int(ranking.order[0])]
+    else:
+        finite = [i for i, r in enumerate(pooled) if np.isfinite(r.objective)]
+        best = pooled[max(finite, key=lambda i: pooled[i].objective) if finite else 0]
+    perm = _variance_order(best, F, mask)
+    if not np.array_equal(perm, np.arange(spec.K)):
+        best = fit_result(permute(best.params, perm), F, Y, mask, spec, sigma0, best.diagnostics)
+        best = replace(best, free=refine.apply_boundary_rules(best, est))
+    if ranking.order.size:  # SPEC 6.7 on the best optimum
+        best = replace(best, free=refine.fix_flat_directions(best, panel, est, sigma0))
+        best = refine.newton_refine(best, panel, est, sigma0)
+    competitive = [
+        {
+            "objective": pooled[int(i)].objective,
+            "params": permute(pooled[int(i)].params, _variance_order(pooled[int(i)], F, mask)),
+        }
+        for i in ranking.competitive
+    ]
+    diagnostics = best.diagnostics | {
+        "restarts": n_starts,
+        "best_hits": ranking.best_hits,
+        "reliable": spec.K == 1 or ranking.best_hits >= est.min_best_hits,
+        "escalated": escalated,
+        "n_degenerate": len(pooled) - int(ranking.order.size),
+        "all_degenerate": not ranking.order.size,
+        "long_objectives": [r.objective for r in pooled],
+        "competitive": competitive,
+    }
+    certificate = refine.certify(best, panel, est, sigma0)
+    return replace(best, certificate=certificate, diagnostics=diagnostics)
+
+
+def _variance_order(fit: FitResult, F: jax.Array, mask: jax.Array) -> np.ndarray:
+    """Regimes by ascending market variance (SPEC 6.10); without the factor block, the
+    gamma-weighted market variance of SPEC 5.9."""
+    factor_var = None
+    if not fit.spec.factor_block:
+        _, cov = factor_moments(fit.posterior.gamma, F, mask)
+        factor_var = np.asarray(cov)[:, 0, 0]
+    return order_regimes(fit.params, fit.spec, factor_var)

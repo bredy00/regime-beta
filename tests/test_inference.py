@@ -3,6 +3,7 @@ and certificate (T18, T32), the fit driver (T8, T9) and golden fits (T43)."""
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import replace
 
 import jax
@@ -341,3 +342,72 @@ def test_degenerate_fits_are_recognised() -> None:  # SPEC 6.9
     flat = params._replace(sigma_e=params.sigma_e.at[1].set(jnp.diag(jnp.array([1.0, 1.0, 1e-12]))))
     assert "condition" in refine.degeneracy(replace(clean, params=flat), DEFAULT_EST)
     assert "objective" in refine.degeneracy(replace(clean, objective=float("nan")), DEFAULT_EST)
+
+
+# --- E4: the fit driver (T8, T9) -------------------------------------------------------------
+
+
+def fits_in_order(panel: PanelArrays, spec: ModelSpec, est: object) -> list[em.FitResult]:
+    """K = 1 up to spec.K, each with the previous fit for its split candidates (SPEC 6.3)."""
+    fits: list[em.FitResult] = []
+    for k in range(1, spec.K + 1):
+        spec_k = replace(spec, K=k)
+        key = key_for(est.seed, INIT, k, 0, 0)
+        fits.append(em.fit(panel, spec_k, est, key, previous=fits[-1] if fits else None))
+    return fits
+
+
+def best_permutation(states: np.ndarray, gamma: np.ndarray) -> tuple[np.ndarray, float]:
+    k = gamma.shape[1]
+    perms = [np.array(p) for p in itertools.permutations(range(k))]
+    scores = [np.mean(gamma[:, p].argmax(axis=1) == states) for p in perms]
+    i = int(np.argmax(scores))
+    return perms[i], float(scores[i])
+
+
+@pytest.mark.slow
+def test_a_k2_fit_recovers_the_simulated_model() -> None:  # T8
+    spec = ModelSpec(K=2, N=3, F=2)
+    truth = random_params(spec, seed=118)
+    f, y, states = simulate.simulate(truth, spec, 3000, key_for(118, TEST, 1))
+    fit = fits_in_order(panel_of(f, y), spec, DEFAULT_EST)[-1]
+    perm, accuracy = best_permutation(np.asarray(states), np.asarray(fit.posterior.gamma))
+    assert accuracy >= 0.95
+    loadings = np.asarray(fit.params.B)[perm, 1:, :] - np.asarray(truth.B)[:, 1:, :]
+    assert np.max(np.abs(loadings)) <= 0.15
+    diagonal = np.diagonal(np.asarray(fit.params.A)[np.ix_(perm, perm)])
+    assert np.max(np.abs(diagonal - np.diagonal(np.asarray(truth.A)))) <= 0.02
+    assert fit.certificate.certified, fit.certificate.reason
+
+
+def test_the_fit_is_deterministic_and_ordered() -> None:  # T9, SPEC 6.10
+    spec = ModelSpec(K=2, N=3, F=2)
+    f, y, _ = simulated(spec, 400, 119)
+    est = replace(DEFAULT_EST, n_short=4, n_long=2, min_best_hits=1)
+    one = fits_in_order(panel_of(f, y), spec, est)
+    two = fits_in_order(panel_of(f, y), spec, est)
+    for a, b in zip(one, two, strict=True):
+        assert a.objective == b.objective
+        for field in a.params._fields:
+            assert np.array_equal(
+                np.asarray(getattr(a.params, field)), np.asarray(getattr(b.params, field))
+            )
+    fit = one[-1]
+    variance = np.asarray(fit.params.sigma_f)[:, 0, 0] * (lambda nu: nu / (nu - 2))(
+        np.asarray(fit.params.nu_f)
+    )
+    assert variance[0] < variance[1]  # regime 0 has the lowest market variance
+    for name in ("iterations", "restarts", "best_hits", "reliable", "escalated", "n_degenerate"):
+        assert name in fit.diagnostics
+    assert fit.diagnostics["restarts"] == 4 and not fit.diagnostics["escalated"]
+    assert one[0].diagnostics["reliable"] and one[0].diagnostics["restarts"] == 1
+
+
+def test_too_few_best_hits_trigger_one_escalation_round() -> None:  # SPEC 6.3 step 8
+    spec = ModelSpec(K=2, N=3, F=2)
+    f, y, _ = simulated(spec, 400, 120)
+    est = replace(DEFAULT_EST, n_short=4, n_long=2, min_best_hits=5)
+    fit = em.fit(panel_of(f, y), spec, est, key_for(1, INIT, 2, 0, 0))
+    assert fit.diagnostics["escalated"] and fit.diagnostics["restarts"] == 4 + 8
+    hits = fit.diagnostics["best_hits"]
+    assert hits <= 6 and fit.diagnostics["reliable"] == (hits >= 5)
