@@ -4,6 +4,7 @@ statistics (T47, T50), diagnostics (T46, T48) and calibration (T41)."""
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import date
 
 import jax.numpy as jnp
 import numpy as np
@@ -12,11 +13,11 @@ import pytest
 from helpers import draws, random_params, spd
 from scipy import stats
 
-from regime_beta.config import load_config
+from regime_beta.config import CompositionEvent, Episode, load_config
 from regime_beta.core import stats as stats_mod
 from regime_beta.core.arrays import PanelArrays
-from regime_beta.core.keys import INIT, TEST, key_for
-from regime_beta.evaluation import betas, forecast
+from regime_beta.core.keys import INIT, SOURCE, TEST, key_for
+from regime_beta.evaluation import betas, diagnostics, forecast
 from regime_beta.experiment.schemas import CSV_COLUMNS, validate_frame
 from regime_beta.inference import bootstrap as inference_boot
 from regime_beta.inference import em, information
@@ -390,3 +391,138 @@ def test_the_log_dispersion_se_matches_its_monte_carlo_sd() -> None:  # T47 (slo
         f"MC sd {np.std(estimates, ddof=1):.4f}, ratio {ratio:.3f}"
     )
     assert abs(ratio - 1) <= 0.15
+
+
+# --- V5: diagnostics, episodes, regime source, composition breaks (T46, T48) ------------------
+
+
+def hand_break_test(X: np.ndarray, y: np.ndarray, block: np.ndarray, cols: slice) -> tuple:
+    """SPEC 8.9 written out with explicit inverses: weights from an unweighted first fit,
+    HC3 errors, Wald F of the shift coefficients."""
+    b0 = np.linalg.inv(X.T @ X) @ X.T @ y
+    r0 = y - X @ b0
+    var = np.array([np.mean(r0[block == b] ** 2) for b in range(block.max() + 1)])
+    sw = np.sqrt(1.0 / var[block])
+    Xw, yw = X * sw[:, None], y * sw
+    inv = np.linalg.inv(Xw.T @ Xw)
+    beta = inv @ Xw.T @ yw
+    e = yw - Xw @ beta
+    h = np.array([Xw[t] @ inv @ Xw[t] for t in range(len(y))])
+    meat = sum(np.outer(Xw[t], Xw[t]) * e[t] ** 2 / (1 - h[t]) ** 2 for t in range(len(y)))
+    cov = inv @ meat @ inv
+    b, v = beta[cols], cov[cols, cols]
+    q = b.size
+    wald = float(b @ np.linalg.inv(v) @ b) / q
+    return wald, float(stats.f.sf(wald, q, len(y) - X.shape[1])), beta
+
+
+def test_composition_breaks_match_the_hand_computation() -> None:  # T48
+    T = 600
+    f = draws(200, (T, 2), 1)
+    path = np.where(np.arange(T) < 300, 0, 1)
+    path[100:110] = 2  # a 10-day regime: pooled with nothing else, so it forms its own block
+    y = np.stack([0.1 + f @ np.array([1.0, 0.3]) + draws(200, (T,), 2 + i) for i in range(3)], 1)
+    panel = PanelArrays(
+        np.datetime64("2018-01-01") + np.arange(T), f, y, np.zeros(T, bool), ("Mkt-RF", "SMB"),
+        ("a", "b", "c"),
+    )  # fmt: skip
+    events = (
+        CompositionEvent("first", date(2018, 9, 18), ("a", "b")),  # day 260
+        CompositionEvent("second", date(2018, 12, 7), ("b",)),  # day 340
+        CompositionEvent("early", date(2018, 3, 1), ("c",)),  # day 59: outside
+    )
+    table = diagnostics.composition_breaks(panel, events, path)
+    assert not validate_frame(table, CSV_COLUMNS["composition_breaks.csv"])
+    Z = np.hstack([np.ones((T, 1)), f])
+    small = np.bincount(path) < 30
+    labels = np.where(small[path], -1, path)
+    block = np.unique(labels, return_inverse=True)[1]
+    regimes = [Z * (block == b)[:, None] for b in range(block.max() + 1)]
+    d1, d2 = (np.arange(T) >= 260)[:, None], (np.arange(T) >= 340)[:, None]
+    base = 3 * (block.max() + 1)
+    for ticker, shifts, event, k in (
+        ("a", [d1], "first", 0),
+        ("b", [d1, d2], "first", 0),
+        ("b", [d1, d2], "second", 1),
+    ):
+        X = np.hstack(regimes + [Z * s for s in shifts])
+        cols = slice(base + 3 * k, base + 3 * (k + 1))
+        wald, p, beta = hand_break_test(X, y[:, "abc".index(ticker)], block, cols)
+        row = table[(table["ticker"] == ticker) & (table["event"] == event)].iloc[0]
+        assert row["wald_f"] == pytest.approx(wald, rel=1e-9) and row["p_value"] == pytest.approx(
+            p, rel=1e-9
+        )
+        assert row["shift_market_loading"] == pytest.approx(beta[base + 3 * k + 1], rel=1e-9)
+        assert row["events_in_regression"] == len(shifts) and row["df_den"] == T - X.shape[1]
+    outside = table[table["event"] == "early"].iloc[0]
+    assert np.isnan(outside["wald_f"]) and outside["events_in_regression"] == 0
+
+
+def test_regime_diagnostics_episodes_and_coherence() -> None:
+    spec = ModelSpec(K=2, N=3, F=2)
+    params = random_params(spec, seed=201)
+    f, y, _ = simulate.simulate(params, spec, 300, key_for(201, TEST, 1))
+    panel = PanelArrays(
+        np.datetime64("2020-01-01") + np.arange(300), np.asarray(f), np.asarray(y),
+        np.zeros(300, bool), ("f0", "f1"), ("a", "b", "c"),
+    )  # fmt: skip
+    fit = em.fit_result(params, f, y, jnp.ones(300), spec, None, {"n_days": 300})
+    diag = diagnostics.regime_diagnostics(fit, panel)
+    assert sum(diag["occupancy"]) == pytest.approx(300) and sum(
+        diag["viterbi_share"]
+    ) == pytest.approx(1)
+    assert all(0 <= a <= 1 for a in diag["app"]) and 0 <= diag["entropy"] <= 1
+    episodes = (
+        Episode("inside", date(2020, 2, 1), date(2020, 3, 1)),
+        Episode("later", date(2023, 1, 1), date(2023, 2, 1)),
+    )
+    table = diagnostics.episode_table(fit, panel, episodes)
+    inside = table[table["episode"] == "inside"]
+    assert (inside["n_days"] == 30).all() and inside["viterbi_share"].sum() == pytest.approx(1)
+    assert table[table["episode"] == "later"]["outside_sample"].all()
+    one = em.fit_result(
+        random_params(ModelSpec(K=1, N=3, F=2), seed=1),
+        f,
+        y,
+        jnp.ones(300),
+        ModelSpec(K=1, N=3, F=2),
+        None,
+        {},
+    )
+    check = diagnostics.coherence(fit, one, ("a", "b", "c"))
+    static = np.asarray(moments.static_moments(params, spec).capm_beta)
+    assert np.allclose(check["static_capm_beta"], static) and list(check["ticker"]) == [
+        "a",
+        "b",
+        "c",
+    ]
+
+
+@pytest.mark.slow
+def test_the_regime_source_tells_market_states_from_beta_regimes() -> None:  # T46
+    # Five factors, as in the real panel and the designs of Appendix C, with the market
+    # volatility ratio 0.7 : 1.1 : 2.2 of SPEC 8.13 when the regimes drive the factors.
+    spec = ModelSpec(K=3, N=4, F=5)
+    est = load_config("configs/default.toml").estimation
+    base = random_params(spec, seed=202)
+    common = base.sigma_f[1] / base.sigma_f[1][0, 0]
+    shared = base._replace(
+        mu=jnp.broadcast_to(base.mu[1], base.mu.shape),
+        nu_f=jnp.broadcast_to(base.nu_f[1], base.nu_f.shape),
+    )
+    driving = shared._replace(sigma_f=(jnp.array([0.7, 1.1, 2.2]) ** 2)[:, None, None] * common)
+    flat = shared._replace(sigma_f=jnp.broadcast_to(1.21 * common, base.sigma_f.shape))
+    names = tuple(f"f{j}" for j in range(5))
+    agreement = {}
+    for name, params in (("factors", driving), ("betas only", flat)):
+        f, y, _ = simulate.simulate(params, spec, 1990, key_for(202, TEST, len(agreement)))
+        panel = PanelArrays(
+            np.arange(1990).astype("datetime64[D]"), np.asarray(f), np.asarray(y),
+            np.zeros(1990, bool), names, ("a", "b", "c", "d"),
+        )  # fmt: skip
+        fit = em.fit(panel, spec, est, key_for(1, INIT, 3, 0, 0), warm_start=params)
+        result, path = diagnostics.regime_source(fit, panel, est, key_for(est.seed, SOURCE, 3, 0))
+        assert path.shape == (1990,)
+        agreement[name] = result["agreement"]
+    print(f"T46: agreement {agreement}")
+    assert agreement["factors"] >= 0.9 and agreement["betas only"] <= 0.7
