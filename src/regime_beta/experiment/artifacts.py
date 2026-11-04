@@ -2,18 +2,31 @@
 
 from __future__ import annotations
 
+import json
+import math
+import platform
+import re
+import subprocess
+import sys
+from datetime import UTC, date, datetime, timedelta
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from regime_beta.config import Config
+from regime_beta.experiment.schemas import CSV_COLUMNS, JSON_KEYS, validate_frame, validate_keys
 
 SCHEMA_VERSION = 7
 FLOAT_FORMAT = "%.17g"  # round-trips float64 exactly
 CHECKSUMS = "checksums.sha256"
 TIMINGS = "timings.json"  # the only artifact allowed to differ between identical runs
 INPUTS_DIR = "inputs"  # inputs/<step>.json for fit, bootstrap, evaluate and report
+MANIFEST = "manifest.json"
+MODEL_DIR = re.compile(r"^k[0-9]+_(independent|shared)$")
+VERSIONED = ("regime-beta", "jax", "jaxlib", "numpy", "scipy", "pandas", "pyarrow", "ib_async")
 
 
 class StaleInputsError(RuntimeError):
@@ -24,39 +37,194 @@ class ContractError(ValueError):
     """An artifact does not satisfy its contract in experiment.schemas."""
 
 
+def package_version(name: str = "regime-beta") -> str:
+    try:
+        return version(name)
+    except PackageNotFoundError:
+        return "0.0.0"
+
+
+def contract_key(path: Path) -> str:
+    """The contract name of an artifact path: "{model}/estimates.csv" for
+    results/<exp>/k3_shared/estimates.csv, "inputs/{step}.json", "oos/tests.csv" or the bare
+    file name."""
+    path = Path(path)
+    parent = path.parent.name
+    if MODEL_DIR.match(parent):
+        return f"{{model}}/{path.name}"
+    if parent == INPUTS_DIR:
+        return "inputs/{step}.json"
+    if parent == "oos":
+        return f"oos/{path.name}"
+    return path.name
+
+
+def _float_text(x: float) -> str:
+    if math.isnan(x):
+        return "NaN"
+    if math.isinf(x):
+        return "Infinity" if x > 0 else "-Infinity"
+    text = FLOAT_FORMAT % x
+    return text if any(c in text for c in ".en") else text + ".0"
+
+
+def _plain(obj: Any) -> Any:
+    """NumPy, JAX, dates and paths as plain JSON values."""
+    if isinstance(obj, (bool, np.bool_)):
+        return bool(obj)
+    if isinstance(obj, (int, np.integer)):
+        return int(obj)
+    if isinstance(obj, (float, np.floating)):
+        return float(obj)
+    if isinstance(obj, dict):
+        return {str(k): _plain(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_plain(v) for v in obj]
+    if isinstance(obj, (datetime, date)):
+        return obj.isoformat()
+    if isinstance(obj, Path):
+        return obj.as_posix()
+    if obj is None or isinstance(obj, str):
+        return obj
+    if hasattr(obj, "shape"):  # NumPy and JAX arrays
+        return _plain(np.asarray(obj).tolist())
+    raise TypeError(f"cannot write {type(obj).__name__} to JSON")
+
+
+def _dump(obj: Any, indent: int = 0) -> str:
+    """JSON with sorted keys, one-space indentation, 17-digit floats and ASCII."""
+    pad, inner = " " * indent, " " * (indent + 1)
+    if isinstance(obj, dict):
+        if not obj:
+            return "{}"
+        items = [f"{inner}{json.dumps(k)}: {_dump(obj[k], indent + 1)}" for k in sorted(obj)]
+        return "{\n" + ",\n".join(items) + "\n" + pad + "}"
+    if isinstance(obj, list):
+        if not obj:
+            return "[]"
+        if all(not isinstance(v, (dict, list)) for v in obj):
+            return "[" + ", ".join(_dump(v) for v in obj) + "]"
+        return "[\n" + ",\n".join(inner + _dump(v, indent + 1) for v in obj) + "\n" + pad + "]"
+    if isinstance(obj, bool) or obj is None:
+        return json.dumps(obj)
+    if isinstance(obj, float):
+        return _float_text(obj)
+    return json.dumps(obj, ensure_ascii=True)
+
+
 def write_json(path: Path, obj: dict[str, Any]) -> None:
     """Validate against the matching contract of experiment.schemas (model directories match
     "{model}", raising ContractError on a violation), then write with schema_version, sorted
     keys, 17-digit floats, ASCII and LF endings. PLAN I5."""
-    raise NotImplementedError("experiment.artifacts.write_json (PLAN I5)")
+    path = Path(path)
+    out = _plain({"schema_version": SCHEMA_VERSION, **obj})
+    keys = JSON_KEYS.get(contract_key(path))
+    if keys is not None:
+        problems = validate_keys(out, keys)
+        if problems:
+            raise ContractError(f"{path}: " + "; ".join(problems))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_dump(out) + "\n", encoding="ascii", newline="\n")
 
 
 def write_csv(path: Path, frame: pd.DataFrame) -> None:
     """Validate against the matching contract (as write_json), then write with FLOAT_FORMAT
     and LF line endings on every platform. PLAN I5."""
-    raise NotImplementedError("experiment.artifacts.write_csv (PLAN I5)")
+    path = Path(path)
+    columns = CSV_COLUMNS.get(contract_key(path))
+    if columns is not None:
+        problems = validate_frame(frame, columns)
+        if problems:
+            raise ContractError(f"{path}: " + "; ".join(problems))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = frame.to_csv(index=False, float_format=FLOAT_FORMAT, lineterminator="\n")
+    path.write_text(text, encoding="ascii", newline="\n")
+
+
+def read_json(path: Path) -> dict[str, Any]:
+    return json.loads(Path(path).read_text(encoding="ascii"))
+
+
+def read_csv(path: Path) -> pd.DataFrame:
+    """Read a CSV artifact back exactly: pandas' default float parser can differ from the
+    written 17-digit value in the last bit, the round-trip parser does not."""
+    return pd.read_csv(path, float_precision="round_trip")
 
 
 def write_inputs(cfg: Config, step: str, data_id: str) -> Path:
     """inputs/<step>.json: the step, data_id, config_hash and package version it used
     (SPEC 9.5). PLAN I5."""
-    raise NotImplementedError("experiment.artifacts.write_inputs (PLAN I5)")
+    path = cfg.results_dir / INPUTS_DIR / f"{step}.json"
+    write_json(
+        path,
+        {
+            "step": step,
+            "data_id": data_id,
+            "config_hash": cfg.config_hash,
+            "version": package_version(),
+        },
+    )
+    return path
 
 
 def check_inputs(cfg: Config, upstream: str, data_id: str) -> None:
     """Raise StaleInputsError naming the upstream step to rerun when inputs/<upstream>.json
     records a different data_id, config_hash or package version. PLAN I5."""
-    raise NotImplementedError("experiment.artifacts.check_inputs (PLAN I5)")
+    path = cfg.results_dir / INPUTS_DIR / f"{upstream}.json"
+    if not path.exists():
+        raise StaleInputsError(f"no {path}: run `regime-beta {upstream}` first")
+    recorded = read_json(path)
+    expected = {"data_id": data_id, "config_hash": cfg.config_hash, "version": package_version()}
+    stale = [k for k, v in expected.items() if recorded.get(k) != v]
+    if stale:
+        raise StaleInputsError(
+            f"the {upstream} artifacts were made with a different {', '.join(stale)}: "
+            f"rerun `regime-beta {upstream} --config {cfg.source}`"
+        )
+
+
+def _git_commit() -> str | None:
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10, check=True
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip() or None
 
 
 def update_manifest(cfg: Config, step: str, info: dict[str, Any]) -> None:
-    """Record config, hashes, versions, platform and git commit; never times. PLAN I5."""
-    raise NotImplementedError("experiment.artifacts.update_manifest (PLAN I5)")
+    """Record config, hashes, versions, platform and git commit; never times. PLAN I5.
+
+    info may carry "data_id" and "panel_meta"; the rest is kept under steps[step]."""
+    path = cfg.results_dir / MANIFEST
+    manifest = read_json(path) if path.exists() else {}
+    rest = {k: v for k, v in info.items() if k not in ("data_id", "panel_meta")}
+    manifest.update(
+        {
+            "config": cfg.resolved,
+            "config_hash": cfg.config_hash,
+            "data_id": info.get("data_id", manifest.get("data_id")),
+            "panel_meta": info.get("panel_meta", manifest.get("panel_meta")),
+            "versions": {name: package_version(name) for name in VERSIONED},
+            "platform": {"python": sys.version.split()[0], "system": platform.platform()},
+            "git_commit": _git_commit(),
+            "steps": {**manifest.get("steps", {}), step: rest},
+        }
+    )
+    manifest.pop("schema_version", None)
+    write_json(path, manifest)
 
 
 def record_timing(cfg: Config, step: str, seconds: float) -> None:
     """Append start, end and duration of a step to timings.json. PLAN I5."""
-    raise NotImplementedError("experiment.artifacts.record_timing (PLAN I5)")
+    path = cfg.results_dir / TIMINGS
+    timings = read_json(path) if path.exists() else {}
+    end = datetime.now(UTC)
+    start = end - timedelta(seconds=seconds)
+    steps = timings.get("steps", {})
+    steps[step] = {"start": start.isoformat(), "end": end.isoformat(), "seconds": float(seconds)}
+    write_json(path, {"steps": steps})
 
 
 def write_checksums(results_dir: Path) -> Path:
