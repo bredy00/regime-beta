@@ -10,14 +10,14 @@ import jax.numpy as jnp
 import numpy as np
 import pandas as pd
 import pytest
-from helpers import draws, random_params, spd
+from helpers import draws, random_params, spd, uniforms
 from scipy import stats
 
 from regime_beta.config import CompositionEvent, Episode, load_config
 from regime_beta.core import stats as stats_mod
 from regime_beta.core.arrays import PanelArrays
 from regime_beta.core.keys import INIT, SOURCE, TEST, key_for
-from regime_beta.evaluation import betas, diagnostics, forecast
+from regime_beta.evaluation import betas, calibration, diagnostics, forecast
 from regime_beta.experiment.schemas import CSV_COLUMNS, validate_frame
 from regime_beta.inference import bootstrap as inference_boot
 from regime_beta.inference import em, information
@@ -526,3 +526,57 @@ def test_the_regime_source_tells_market_states_from_beta_regimes() -> None:  # T
         agreement[name] = result["agreement"]
     print(f"T46: agreement {agreement}")
     assert agreement["factors"] >= 0.9 and agreement["betas only"] <= 0.7
+
+
+# --- V6: calibration (T41) -------------------------------------------------------------------
+
+
+def test_kupiec_and_ljung_box_match_worked_examples() -> None:  # T41
+    pit = np.full(500, 0.5)
+    pit[:15] = 0.001  # 15 of 500 days outside the central 98% interval
+    coverage, outside, p = calibration.kupiec(pit, 0.98)
+    assert coverage == pytest.approx(0.97) and outside == 15
+    lr = -2 * (485 * np.log(0.98) + 15 * np.log(0.02) - 485 * np.log(0.97) - 15 * np.log(0.03))
+    assert p == pytest.approx(stats.chi2.sf(lr, 1), rel=1e-12)
+    assert calibration.kupiec(np.full(100, 0.5), 0.98)[1] == 0  # no day outside: finite p
+    u = stats.norm.cdf(draws(205, (300,), 1))
+    z2 = stats.norm.ppf(u) ** 2
+    s = z2 - z2.mean()
+    q_hand = (
+        300
+        * 302
+        * sum((np.sum(s[k:] * s[:-k]) / np.sum(s * s)) ** 2 / (300 - k) for k in range(1, 11))
+    )
+    q, p_lb = calibration.ljung_box_squared(u, 10)
+    assert q == pytest.approx(q_hand, rel=1e-10) and p_lb == pytest.approx(
+        stats.chi2.sf(q_hand, 10)
+    )
+
+
+def test_calibration_checks_hold_their_size_under_the_true_model() -> None:  # T41
+    samples, days = 2000, 400
+    u = stats.norm.cdf(draws(206, (samples, days), 1))  # PITs of a correct forecaster
+    p_kupiec = np.array([calibration.kupiec(row, 0.98)[2] for row in u])
+    p_lb = np.array([calibration.ljung_box_squared(row, 10)[1] for row in u])
+    mcse = np.sqrt(0.05 * 0.95 / samples)
+    for p in (p_kupiec, p_lb):
+        assert abs(np.mean(p <= 0.05) - 0.05) <= 3 * mcse
+
+
+def test_hmm_pits_are_a_weighted_mixture_of_t_marginals() -> None:
+    T, K, N = 4, 2, 3
+    pred = np.array([[0.7, 0.3], [0.2, 0.8], [0.5, 0.5], [0.9, 0.1]])
+    a = draws(207, (T, K), 1)
+    loc, scale = draws(207, (T, K, N), 2), 0.5 + uniforms(207, (T, K, N), 3)
+    y, df = draws(207, (T, N), 4), np.array([5.0, np.inf])
+    pit = calibration.hmm_marginal_pit(pred, a, loc, scale, df, y)
+    w = pred * np.exp(a)
+    w /= w.sum(axis=1, keepdims=True)
+    hand = w[:, :1] * stats.t.cdf((y - loc[:, 0]) / scale[:, 0], 5.0) + w[:, 1:] * stats.norm.cdf(
+        (y - loc[:, 1]) / scale[:, 1]
+    )
+    assert np.allclose(pit, hand, rtol=1e-12)
+    table = calibration.calibration_table(
+        {"x": np.vstack([np.full((1, N), np.nan), pit])}, ("a", "b", "c")
+    )
+    assert not validate_frame(table, CSV_COLUMNS["oos/calibration.csv"]) and (table["n"] == T).all()
