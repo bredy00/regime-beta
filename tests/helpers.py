@@ -169,3 +169,33 @@ def write_synthetic_panel(cfg: Config, seed: int, K: int = 2) -> PanelArrays:
     }
     save_panel(panel, meta, cfg.processed_dir)
     return to_arrays(panel, data)
+
+
+REALISTIC = Path(__file__).resolve().parent / "fixtures" / "realistic.json"
+
+
+def realistic_design(K: int) -> tuple[ModelSpec, Params, dict]:
+    """(spec, parameters, record) of the realistic K = 3 or K = 4 design of the slow parts of
+    T45 and T48: the real fits exported by tests/fixtures/make_realistic.py (the owner's
+    decision of 2026-11-04). REGIME_BETA_REALISTIC may name another file, for dry runs before
+    the real fit exists. Skips the test while there is no such file."""
+    import json
+    import os
+
+    import pytest
+
+    from regime_beta.config import parse_model_id
+    from regime_beta.model.params import from_json
+
+    path = Path(os.environ.get("REGIME_BETA_REALISTIC") or REALISTIC)
+    if not path.exists():
+        pytest.skip(
+            "needs tests/fixtures/realistic.json: run tests/fixtures/make_realistic.py after "
+            "the first real fit (realistic designs come from the real fit)"
+        )
+    record = json.loads(path.read_text(encoding="ascii"))
+    entry = record[f"k{K}"]
+    k, link = parse_model_id(entry["model"])
+    model = load_config("configs/default.toml").model
+    spec = ModelSpec.from_config(model, k, link, len(record["tickers"]), len(record["factors"]))
+    return spec, from_json(entry["params"], spec), record

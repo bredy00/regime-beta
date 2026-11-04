@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import jax.numpy as jnp
 import numpy as np
 import pandas as pd
 import pytest
-from helpers import panel_of, random_params
+from helpers import panel_of, random_params, realistic_design
 
 from regime_beta.config import load_config
+from regime_beta.core.arrays import PanelArrays
 from regime_beta.core.hmm import Posterior
 from regime_beta.core.keys import INIT, TEST, key_for
 from regime_beta.evaluation import selection
@@ -240,3 +243,27 @@ def test_bic_picks_the_generating_link(link: str) -> None:  # T31
     other = "shared" if link == "independent" else "independent"
     print(f"T31 {link}: BIC margin {bic[other] - bic[link]:.1f}")
     assert bic[link] < bic[other]
+
+
+# --- T45 (slow): answer stability on the realistic K = 4 design ------------------------------
+
+
+@pytest.mark.slow
+def test_the_default_procedure_flags_the_realistic_k4_design() -> None:  # T45 (slow)
+    spec4, params4, record = realistic_design(4)
+    cfg = load_config("configs/default.toml")
+    T = record["days"]
+    f, y, _ = simulate.simulate(params4, spec4, T, key_for(45, TEST, 1))
+    panel = PanelArrays(
+        np.datetime64("2010-01-01") + np.arange(T), np.asarray(f), np.asarray(y),
+        np.zeros(T, bool), tuple(record["factors"]), tuple(record["tickers"]),
+    )  # fmt: skip
+    link_id = int(spec4.scale_link == "shared")
+    fit = None
+    for k in range(1, 5):
+        key = key_for(cfg.estimation.seed, INIT, k, link_id, 0)
+        fit = em.fit(panel, replace(spec4, K=k), cfg.estimation, key, previous=fit)
+    n, spread, stable = selection.answer_spread(fit, cfg.evaluation.sesoi / 2)
+    print(f"T45: {n} competitive optima, answer spread {spread:.3f}, "
+          f"best_hits {fit.diagnostics['best_hits']}")  # fmt: skip
+    assert not stable

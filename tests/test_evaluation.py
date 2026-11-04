@@ -6,11 +6,12 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import date
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pandas as pd
 import pytest
-from helpers import draws, random_params, spd, uniforms
+from helpers import draws, random_params, realistic_design, spd, uniforms
 from scipy import stats
 
 from regime_beta.config import CompositionEvent, Episode, load_config
@@ -580,3 +581,76 @@ def test_hmm_pits_are_a_weighted_mixture_of_t_marginals() -> None:
         {"x": np.vstack([np.full((1, N), np.nan), pit])}, ("a", "b", "c")
     )
     assert not validate_frame(table, CSV_COLUMNS["oos/calibration.csv"]) and (table["n"] == T).all()
+
+
+# --- T48 (slow): the break test on the realistic K = 3 design --------------------------------
+
+BREAK_EVENTS = (1120, 1500)  # SPEC 8.9's designs: events after days 1,120 and 1,500
+BREAK_PANELS = 1000
+BREAK_SCENARIOS = ("no change", "stressed regime rarer", "shift at the first event")
+smoothed_path = jax.jit(
+    lambda params, f, y, spec: likelihood.posterior(params, f, y, spec).gamma.argmax(axis=1),
+    static_argnames=("spec",),
+)
+
+
+def rarer_top(A: np.ndarray, factor: float = 5.0) -> np.ndarray:
+    """Transitions into the top (stressed) regime divided by factor, the difference kept on
+    the diagonal, so the stressed regime becomes about factor times rarer."""
+    A = np.array(A, dtype=np.float64)
+    top = A.shape[0] - 1
+    for j in range(top):
+        moved = A[j, top] * (1.0 - 1.0 / factor)
+        A[j, top] -= moved
+        A[j, j] += moved
+    return A
+
+
+def break_rates(scenario: str) -> dict[str, float]:
+    """Rejection rates at 5% of the composition-break tests on panels simulated from the
+    realistic K = 3 design: XLU in the first event, XLK in both. The regime path is that of
+    the full model at the true parameters, as in the evidence of SPEC 8.9."""
+    spec, params, record = realistic_design(3)
+    T, first, _ = record["days"], *BREAK_EVENTS
+    tickers, factors = tuple(record["tickers"]), tuple(record["factors"])
+    dates = np.datetime64("2010-01-01") + np.arange(T)
+    events = (
+        CompositionEvent("first", dates[BREAK_EVENTS[0]].astype(object), ("XLU", "XLK")),
+        CompositionEvent("second", dates[BREAK_EVENTS[1]].astype(object), ("XLK",)),
+    )
+    after = params
+    if scenario == "stressed regime rarer":
+        after = params._replace(A=jnp.asarray(rarer_top(np.asarray(params.A))))
+    xlu, xlk = tickers.index("XLU"), tickers.index("XLK")
+    tests = {"XLU first": ("XLU", "first"), "XLK first": ("XLK", "first"),
+             "XLK second": ("XLK", "second")}  # fmt: skip
+    rejected = dict.fromkeys(tests, 0)
+    for r in range(BREAK_PANELS):
+        k1, k2 = jax.random.split(key_for(48, TEST, BREAK_SCENARIOS.index(scenario), r))
+        f1, y1, _ = simulate.simulate(params, spec, first, k1)
+        f2, y2, _ = simulate.simulate(after, spec, T - first, k2)
+        f, y = jnp.concatenate([f1, f2]), jnp.concatenate([y1, y2])
+        if scenario == "shift at the first event":
+            bump = jnp.where(jnp.arange(T) >= first, 0.15 * f[:, 0], 0.0)
+            y = y.at[:, xlu].add(bump).at[:, xlk].add(bump)
+        path = np.asarray(smoothed_path(params, f, y, spec=spec))
+        panel = PanelArrays(
+            dates, np.asarray(f), np.asarray(y), np.zeros(T, bool), factors, tickers
+        )
+        table = diagnostics.composition_breaks(panel, events, path)
+        for name, (ticker, event) in tests.items():
+            row = table[(table["ticker"] == ticker) & (table["event"] == event)].iloc[0]
+            rejected[name] += bool(row["p_value"] <= 0.05)
+    return {name: count / BREAK_PANELS for name, count in rejected.items()}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("scenario", BREAK_SCENARIOS)
+def test_the_break_test_on_the_realistic_design(scenario: str) -> None:  # T48 (slow)
+    rates = break_rates(scenario)
+    print(f"T48 {scenario}: {rates}")
+    if scenario == "shift at the first event":
+        assert rates["XLU first"] >= 0.5
+        assert 0.03 <= rates["XLK second"] <= 0.08  # the other event of a two-event ticker
+    else:
+        assert 0.03 <= rates["XLU first"] <= 0.08

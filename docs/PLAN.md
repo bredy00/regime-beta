@@ -20,6 +20,8 @@ Stop as well whenever a locked decision looks wrong (CLAUDE.md, rule 2), and at 
 
 Status on 2026-11-04: IB Gateway has not reached IBKR's servers since 2026-10-30, so D6's real fetch, D7 and checkpoint 3 wait for it. On the owner's instruction the offline tasks of Days 2 to 7 go ahead in order meanwhile, tested on simulated data; every step that needs the real panel (the real fetch, the first real fit, the real evaluation, the robustness runs, the README results and the release) waits for the data.
 
+Decision on 2026-11-04: the prototype's realistic parameter sets behind the slow parts of T45 (the K = 4 design of Appendix C) and T48 (the realistic K = 3 model) are not in the repository, so the owner decided that the realistic designs come from the real fit: the K = 3 and K = 4 full-sample fits with the scale link of `M_A`. After the first real `fit`, run `uv run python tests/fixtures/make_realistic.py` and commit `tests/fixtures/realistic.json`; until then those tests skip with that instruction. I4 and V5 are ticked once they pass. SPEC is unchanged.
+
 ---
 
 ## Day 0. Setup and pre-registration (30 minutes)
