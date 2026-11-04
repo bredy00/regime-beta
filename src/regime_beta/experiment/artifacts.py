@@ -138,7 +138,8 @@ def write_csv(path: Path, frame: pd.DataFrame) -> None:
         if problems:
             raise ContractError(f"{path}: " + "; ".join(problems))
     path.parent.mkdir(parents=True, exist_ok=True)
-    text = frame.to_csv(index=False, float_format=FLOAT_FORMAT, lineterminator="\n")
+    # FLOAT_FORMAT digits, but integral floats keep ".0", so they read back as floats
+    text = frame.to_csv(index=False, float_format=_float_text, lineterminator="\n")
     path.write_text(text, encoding="ascii", newline="\n")
 
 
@@ -163,8 +164,16 @@ def read_json(path: Path) -> dict[str, Any]:
 
 def read_csv(path: Path) -> pd.DataFrame:
     """Read a CSV artifact back exactly: pandas' default float parser can differ from the
-    written 17-digit value in the last bit, the round-trip parser does not."""
-    return pd.read_csv(path, float_precision="round_trip")
+    written 17-digit value in the last bit, the round-trip parser does not. Columns the
+    contract lists as text or dates are read as strings, empty meaning "", so a column of
+    empty strings does not come back as floats."""
+    contract = CSV_COLUMNS.get(contract_key(Path(path)), {})
+    text = [c for c, kind in contract.items() if kind in ("str", "date")]
+    frame = pd.read_csv(path, float_precision="round_trip", dtype=dict.fromkeys(text, "string"))
+    for column in text:
+        if column in frame:
+            frame[column] = frame[column].fillna("")
+    return frame
 
 
 def write_inputs(cfg: Config, step: str, data_id: str) -> Path:

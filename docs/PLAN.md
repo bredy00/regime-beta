@@ -165,7 +165,7 @@ Done when: T28, T35, T41, T46, T47, T48 and T50 pass, and `results/default/` hol
 
 Files: `report/figures.py`, `report/tables.py`, `core/stats.py` (`round_to_se`), `experiment/artifacts.py`, `tests/test_e2e.py`, `README.md`.
 
-- [ ] **R0** `tests/test_e2e.py` (T39), run in CI:
+- [x] **R0** `tests/test_e2e.py` (T39), run in CI:
   1. build a synthetic panel from a fixed key with the shape and dates of `configs/smoke.toml`, and write it where a temporary config extending `smoke.toml` points;
   2. run `fit`, `bootstrap`, `evaluate`, `report`, then the checksums and `verify`;
   3. validate every artifact against `experiment/schemas.py`;
