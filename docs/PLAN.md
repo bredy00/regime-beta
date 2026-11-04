@@ -18,6 +18,8 @@ Stop at each of these and wait for Tuna's explicit go (`docs/START.md` says what
 
 Stop as well whenever a locked decision looks wrong (CLAUDE.md, rule 2), and at the end of each day give a short report: tasks done, tests passing, anything that worried you, what comes next.
 
+Status on 2026-11-04: IB Gateway has not reached IBKR's servers since 2026-10-30, so D6's real fetch, D7 and checkpoint 3 wait for it. On the owner's instruction the offline tasks of Days 2 to 7 go ahead in order meanwhile, tested on simulated data; every step that needs the real panel (the real fetch, the first real fit, the real evaluation, the robustness runs, the README results and the release) waits for the data.
+
 ---
 
 ## Day 0. Setup and pre-registration (30 minutes)
@@ -61,7 +63,7 @@ Done when: T10, T11 and T25 pass; a real `uv run regime-beta fetch` passes every
 
 Files: `core/linalg.py`, `core/student_t.py`, `core/hmm.py`, `core/stats.py`, `tests/test_core.py`.
 
-- [ ] **C1** `linalg`: Cholesky with a clear error, log-determinant, Mahalanobis distances by triangular solve, `tril_to_vec` and `vec_to_tril`, `weakest_direction`, condition number.
+- [x] **C1** `linalg`: Cholesky with a clear error, log-determinant, Mahalanobis distances by triangular solve, `tril_to_vec` and `vec_to_tril`, `weakest_direction`, condition number.
 - [ ] **C2** `student_t`: t and Gaussian log-densities, the conditional t of a shared scale, t-weights, `update_nu` by 80-step bisection (SPEC 4.2, 6.2). Tests T4, T6 and T30.
 - [ ] **C3** `hmm.posterior`: scaled forward–backward with uniform π, γ, ξ, filtered and predicted probabilities, joint and conditional scores, path entropy (SPEC 6.1); `viterbi`. Tests T1, T2, T3, T14, T15. Leave `ffbs` raising NotImplementedError for Stage 2.
 - [ ] **C4** `stats`: Newey–West and EWC long-run variances, stationary-bootstrap indices, `equal_score_test`, Holm, Benjamini–Hochberg with the convention "reject when p <= alpha" (SPEC 2, 8.5, 8.8). Tests T23 and T24.
