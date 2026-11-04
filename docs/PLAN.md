@@ -77,7 +77,7 @@ Done when: T1 to T4, T6, T14, T15, T23, T24 and T30 pass, and everything in `cor
 Files: `model/spec.py`, `model/params.py`, `model/likelihood.py`, `model/moments.py`, `model/simulate.py`, `tests/test_model.py`.
 
 - [x] **M1** `ModelSpec` is implemented; add tests for the scale-link rules.
-- [ ] **M2** `params`:
+- [x] **M2** `params`:
   - `n_params` and `coordinate_names`;
   - the bijector with diagonal-reference logits and the clips of SPEC 4.5;
   - `initial_free_mask` with the count and bound rules (SPEC 6.5);
