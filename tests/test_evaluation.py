@@ -16,11 +16,11 @@ from regime_beta.config import load_config
 from regime_beta.core import stats as stats_mod
 from regime_beta.core.arrays import PanelArrays
 from regime_beta.core.keys import INIT, TEST, key_for
-from regime_beta.evaluation import forecast
+from regime_beta.evaluation import betas, forecast
 from regime_beta.experiment.schemas import CSV_COLUMNS, validate_frame
 from regime_beta.inference import em
 from regime_beta.inference.em import Certificate
-from regime_beta.model import likelihood, simulate
+from regime_beta.model import likelihood, moments, simulate
 from regime_beta.model.params import to_unconstrained
 from regime_beta.model.spec import ModelSpec
 
@@ -243,3 +243,38 @@ def test_compare_runs_the_score_tests_with_holm_and_episodes() -> None:
     )  # fmt: skip
     assert table.loc[0, "p_decision_ex_episodes"] == kept.p_decision
     assert not validate_frame(table, CSV_COLUMNS["oos/tests.csv"])
+
+
+# --- V3: beta paths, rolling loading, path comparison ----------------------------------------
+
+
+def test_beta_paths_and_the_rolling_loading() -> None:
+    spec = ModelSpec(K=2, N=3, F=2)
+    params = random_params(spec, seed=195)
+    f, y, _ = simulate.simulate(params, spec, 200, key_for(195, TEST, 1))
+    panel = split_panel(f, y, 150)
+    fit = em.fit_result(params, f, y, jnp.ones(200), spec, None, {"n_days": 200})
+    paths = betas.beta_paths(fit, panel)
+    assert len(paths) == 200 * 3
+    capm = np.asarray(moments.capm_beta(params, spec))
+    row = paths[(paths["ticker"] == "b")].iloc[37]
+    gamma = np.asarray(fit.posterior.gamma)[37]
+    assert row["capm_smoothed"] == pytest.approx(gamma @ capm[:, 1], rel=1e-12)
+    pred = np.asarray(fit.posterior.predicted)[37]
+    assert row["loading_predicted"] == pytest.approx(
+        pred @ np.asarray(params.B[:, 1, 1]), rel=1e-12
+    )
+    rolling = betas.rolling_ols_loading(panel, 50)
+    assert np.isnan(rolling[:49]).all() and np.isfinite(rolling[49:]).all()
+    z = np.hstack([np.ones((50, 1)), np.asarray(f)[71:121]])
+    direct = np.linalg.lstsq(z, np.asarray(y)[71:121], rcond=None)[0][1]
+    assert np.allclose(rolling[120], direct, rtol=1e-10)
+
+
+def test_path_comparison_finds_the_lag() -> None:
+    regime = np.cumsum(draws(196, (400,), 1))
+    rolling = np.concatenate([np.full(5, regime[0]), regime[:-5]])  # trails by five days
+    result = betas.path_comparison(regime, rolling)
+    assert result["lag"] == 5.0 and result["lag_correlation"] == pytest.approx(1.0)
+    assert result["mean_abs_diff"] == pytest.approx(np.mean(np.abs(regime - rolling)))
+    assert betas.path_comparison(rolling, regime)["lag"] == -5.0
