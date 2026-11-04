@@ -86,7 +86,7 @@ Files: `model/spec.py`, `model/params.py`, `model/likelihood.py`, `model/moments
 
   Tests T12, T13, T16.
 - [x] **M3** `likelihood`: `emission_logdens` for both scale links, `posterior`, `predictive_logdens`, `penalty` and `objective` (SPEC 4.4). Test T17.
-- [ ] **M4** `moments`: regime and static moments, CAPM-implied betas, the variance-rank contrast, durations (SPEC section 5), and the γ-weighted factor covariance of SPEC 5.9. Test T21.
+- [x] **M4** `moments`: regime and static moments, CAPM-implied betas, the variance-rank contrast, durations (SPEC section 5), and the γ-weighted factor covariance of SPEC 5.9. Test T21.
 - [x] **M5** `simulate(params, spec, T, key, F_given)`: S_1 uniform, latent scales per link, conditional on F without the factor block.
 
 Done when: T12, T13, T16, T17 and T21 pass.

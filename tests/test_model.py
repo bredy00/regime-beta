@@ -9,11 +9,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from helpers import CONFIGURATIONS, PARAMETER_TABLE, draws, random_params, spd
+from helpers import CONFIGURATIONS, PARAMETER_TABLE, draws, random_params, spd, uniforms
 
 from regime_beta.config import load_config
 from regime_beta.core.keys import TEST, key_for
-from regime_beta.model import likelihood, simulate
+from regime_beta.model import likelihood, moments, simulate
 from regime_beta.model import params as params_mod
 from regime_beta.model.spec import ModelSpec
 
@@ -358,3 +358,79 @@ def test_beta_only_simulation_is_conditional_on_the_given_factors() -> None:
     assert np.array_equal(np.asarray(f), np.asarray(given)) and y.shape == (300, 3)
     with pytest.raises(ValueError, match="F_given"):
         simulate.simulate(params, spec, 300, key_for(63, TEST, 1))
+
+
+# --- M4: moments (T21) ---------------------------------------------------------------------
+
+
+def test_covariances_follow_the_scale_link() -> None:
+    for name in ("default, independent scales", "default, shared scale", "Gaussian tails"):
+        spec = ModelSpec(K=2, N=3, F=2, **CONFIGURATIONS[name])  # type: ignore[arg-type]
+        params = random_params(spec, seed=70)
+        v_f, v_e = (np.asarray(x) for x in moments.covariances(params, spec))
+        if spec.tails == "gaussian":
+            assert np.allclose(v_f, params.sigma_f) and np.allclose(v_e, params.sigma_e)
+            continue
+        nu_f = np.asarray(params.nu_f if spec.scale_link == "independent" else params.nu_e)
+        nu_e = np.asarray(params.nu_e)
+        assert np.allclose(v_f, np.asarray(params.sigma_f) * (nu_f / (nu_f - 2))[:, None, None])
+        assert np.allclose(v_e, np.asarray(params.sigma_e) * (nu_e / (nu_e - 2))[:, None, None])
+
+
+def test_capm_beta_includes_correlated_factors() -> None:
+    spec = ModelSpec(K=1, N=2, F=2, tails="gaussian")
+    params = random_params(spec, seed=71)
+    v_f = np.array([[1.0, 0.5], [0.5, 2.0]])
+    b = np.array([[[0.0, 0.0], [1.0, 0.8], [0.4, -0.2]]])
+    params = params._replace(sigma_f=jnp.asarray(v_f[None]), B=jnp.asarray(b))
+    # beta = (Bl' V_f)[:, Mkt] / V_f[Mkt, Mkt] = (1 + 0.4 * 0.5, 0.8 - 0.2 * 0.5) / 1
+    assert np.allclose(np.asarray(moments.capm_beta(params, spec)), [[1.2, 0.7]])
+    cov_y = np.asarray(moments.regime_cov_y(params, spec))[0]
+    loadings = b[0, 1:]
+    assert np.allclose(cov_y, loadings.T @ v_f @ loadings + np.asarray(params.sigma_e)[0])
+
+
+def test_contrast_and_durations() -> None:
+    values = jnp.asarray([[0.6, 0.9], [0.7, 1.0], [0.75, 1.3]])
+    assert np.allclose(np.asarray(moments.contrast(values)), [0.15, 0.4])
+    params = random_params(ModelSpec(K=2, N=2, F=1), seed=72)._replace(
+        A=jnp.asarray([[0.98, 0.02], [0.1, 0.9]])
+    )
+    assert np.allclose(np.asarray(moments.durations(params)), [50.0, 10.0])
+
+
+def test_factor_moments_are_gamma_weighted() -> None:
+    gamma = uniforms(73, (40, 2))
+    gamma = gamma / gamma.sum(axis=1, keepdims=True)
+    f = draws(73, (40, 3))
+    mean, cov = (np.asarray(x) for x in moments.factor_moments(jnp.asarray(gamma), jnp.asarray(f)))
+    for k in range(2):
+        w = gamma[:, k]
+        m = w @ f / w.sum()
+        assert np.allclose(mean[k], m) and np.allclose(
+            cov[k], (w[:, None] * (f - m)).T @ (f - m) / w.sum()
+        )
+    mask = jnp.asarray(np.arange(40) < 30, dtype=jnp.float64)
+    mean_m, _ = moments.factor_moments(jnp.asarray(gamma), jnp.asarray(f).at[35].set(jnp.inf), mask)
+    assert np.allclose(np.asarray(mean_m)[0], gamma[:30, 0] @ f[:30] / gamma[:30, 0].sum())
+
+
+def test_static_capm_betas_match_simulated_days() -> None:  # T21
+    spec = ModelSpec(K=3, N=3, F=2)
+    params = random_params(spec, seed=74)
+    params = params._replace(
+        nu_f=jnp.asarray([8.0, 10.0, 7.0]),
+        nu_e=jnp.asarray([9.0, 8.0, 12.0]),
+        mu=jnp.asarray([[0.08, 0.0], [0.02, 0.03], [-0.15, 0.05]]),
+    )
+    f, y, _ = (
+        np.asarray(x) for x in simulate.simulate(params, spec, 400_000, key_for(74, TEST, 1))
+    )
+    static = moments.static_moments(params, spec)
+    empirical = np.array(
+        [np.cov(y[:, i], f[:, 0])[0, 1] / np.var(f[:, 0], ddof=1) for i in range(3)]
+    )
+    assert np.allclose(np.asarray(static.capm_beta), empirical, atol=0.02)
+    emp_loadings = np.linalg.lstsq(np.hstack([np.ones((len(f), 1)), f]), y, rcond=None)[0][1:].T
+    assert np.allclose(np.asarray(static.loadings), emp_loadings, atol=0.02)
+    assert np.allclose(np.asarray(static.mean_f), f.mean(axis=0), atol=0.02)
