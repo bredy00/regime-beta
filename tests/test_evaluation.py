@@ -1,0 +1,208 @@
+"""Evaluation: forecasters and rolling origins (T28, T35, T49), comparisons, beta paths, RQ1
+statistics (T47, T50), diagnostics (T46, T48) and calibration (T41)."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from helpers import draws, random_params, spd
+from scipy import stats
+
+from regime_beta.config import load_config
+from regime_beta.core.arrays import PanelArrays
+from regime_beta.core.keys import INIT, TEST, key_for
+from regime_beta.evaluation import forecast
+from regime_beta.inference import em
+from regime_beta.inference.em import Certificate
+from regime_beta.model import likelihood, simulate
+from regime_beta.model.params import to_unconstrained
+from regime_beta.model.spec import ModelSpec
+
+# --- V1: rolling origins and the rolling OLS forecaster (T35) -------------------------------
+
+
+def test_rolling_origins_cover_the_test_days() -> None:
+    assert forecast.rolling_origins(100, 300, 63) == [
+        (100, 163),
+        (163, 226),
+        (226, 289),
+        (289, 300),
+    ]
+    assert forecast.rolling_origins(100, 163, 63) == [(100, 163)]
+
+
+def hand_intensity(E: np.ndarray) -> float:
+    """Schafer and Strimmer (2005), target D, written out term by term."""
+    n, p = E.shape
+    x = (E - E.mean(axis=0)) / E.std(axis=0, ddof=1)
+    num = den = 0.0
+    for i in range(p):
+        for j in range(p):
+            if i == j:
+                continue
+            w = x[:, i] * x[:, j]
+            r = n / (n - 1) * w.mean()
+            num += n / (n - 1) ** 3 * np.sum((w - w.mean()) ** 2)
+            den += r**2
+    return min(1.0, max(0.0, num / den))
+
+
+def test_shrinkage_intensity_matches_the_hand_formula() -> None:  # T35
+    E = np.array(
+        [[0.3, -1.2, 0.5], [1.1, 0.4, -0.2], [-0.7, 0.9, 1.4], [0.2, -0.3, -0.9],
+         [-1.5, 1.0, 0.6], [0.8, -0.6, 0.1], [0.4, 0.2, -1.1], [-0.9, -0.5, 0.7]]
+    )  # fmt: skip
+    R, intensity = forecast.shrink_correlation(E)
+    assert 0.0 <= intensity <= 1.0
+    assert intensity == pytest.approx(hand_intensity(E), rel=1e-12)
+    sample = np.corrcoef(E, rowvar=False)
+    off = ~np.eye(3, dtype=bool)
+    assert np.allclose(R[off], (1 - intensity) * sample[off], rtol=1e-12)
+    assert np.allclose(np.diag(R), 1.0)
+
+
+def test_rolling_ols_density_follows_the_formula() -> None:  # T35
+    W, N, F = 40, 3, 2
+    X = draws(170, (W, F), 1)
+    Y = 0.1 + X @ np.array([[1.0, 0.5, -0.3], [0.2, 0.1, 0.4]]) + draws(170, (W, N), 2)
+    x_t, y_t = np.array([0.3, -0.8]), np.array([0.5, -0.2, 0.9])
+    Z = np.hstack([np.ones((W, 1)), X])
+    B = np.linalg.lstsq(Z, Y, rcond=None)[0]
+    E = Y - Z @ B
+    z_t = np.concatenate([[1.0], x_t])
+    h = z_t @ np.linalg.inv(Z.T @ Z) @ z_t
+    sd = np.sqrt(np.diag(E.T @ E) / (W - F - 1))
+    R, _ = forecast.shrink_correlation(E)
+    sigma = (1 + h) * R * np.outer(sd, sd)
+    gauss = stats.multivariate_normal(B.T @ z_t, sigma).logpdf(y_t)
+    assert forecast.ols_predictive(Y, X, x_t, y_t, None) == pytest.approx(gauss, rel=1e-12)
+    nu = 6.5
+    student = stats.multivariate_t(B.T @ z_t, sigma * (nu - 2) / nu, df=nu).logpdf(y_t)
+    assert forecast.ols_predictive(Y, X, x_t, y_t, nu) == pytest.approx(student, rel=1e-12)
+
+
+def test_rolling_ols_density_tends_to_the_plug_in_density() -> None:  # T35
+    N, F = 3, 2
+    B = np.array([[0.1, -0.1, 0.0], [1.0, 0.5, -0.3], [0.2, 0.1, 0.4]])
+    cov = spd(171, N, 1, scale=0.5)
+    chol = np.linalg.cholesky(cov)
+    x_t, y_t = np.array([0.3, -0.8]), np.array([0.5, -0.2, 0.9])
+    z_t = np.concatenate([[1.0], x_t])
+    plug_in = stats.multivariate_normal(B.T @ z_t, cov).logpdf(y_t)
+    # One window's estimates of B and Sigma move the log density by about 4 / sqrt(W) nats
+    # (sampling sd, measured): 0.03 at W = 20,000, 0.004 at W = 1,000,000; 0.02 is 5 sd there.
+    W = 1_000_000
+    X = draws(171, (W, F), 2, W)
+    Y = np.hstack([np.ones((W, 1)), X]) @ B + draws(171, (W, N), 3, W) @ chol.T
+    assert abs(forecast.ols_predictive(Y, X, x_t, y_t, None) - plug_in) < 0.02
+
+
+def split_panel(f: object, y: object, n_train: int) -> PanelArrays:
+    days = np.asarray(f).shape[0]
+    return PanelArrays(
+        np.arange(days).astype("datetime64[D]"), np.asarray(f), np.asarray(y),
+        np.arange(days) >= n_train, ("f0", "f1"), ("a", "b", "c"),
+    )  # fmt: skip
+
+
+def rolling_cfg(every: int = 40, restarts: int = 1) -> object:
+    smoke = load_config("configs/smoke.toml")
+    evaluation = replace(smoke.evaluation, refit_every=every, rolling_restarts=restarts)
+    return replace(smoke, evaluation=evaluation)
+
+
+def test_rolling_scores_are_causal() -> None:  # T28
+    spec = ModelSpec(K=2, N=3, F=2)
+    truth = random_params(spec, seed=180)
+    f, y, _ = simulate.simulate(truth, spec, 360, key_for(180, TEST, 1))
+    panel = split_panel(f, y, 240)
+    cfg = rolling_cfg()
+    train = em.fit(panel, spec, cfg.estimation, key_for(1, INIT, 2, 0, 1), n_days=240)
+    scores = forecast.rolling_hmm("hmm_rolling", cfg, panel, train).conditional_scores(panel)
+    assert np.isnan(scores[:240]).all() and np.isfinite(scores[240:]).all()
+    later = split_panel(f, y.at[301:].add(3.0), 240)  # data after day t0 = 300 change
+    again = forecast.rolling_hmm("hmm_rolling", cfg, later, train).conditional_scores(later)
+    assert np.array_equal(again[:301], scores[:301], equal_nan=True)
+    assert not np.array_equal(again[301:], scores[301:])
+
+
+def fake_origin_fits(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """em.fit stand-in: origin 1 all degenerate, origin 2 uncertified, later ones certified."""
+    calls: list[int] = []
+
+    def fake(panel, spec, est, key, sigma0=None, warm_start=None, previous=None, n_days=None,
+             restarts=0):  # noqa: ANN001, ANN202  # fmt: skip
+        calls.append(n_days)
+        j = len(calls)
+        cert = Certificate(1e-12, 1.0, 2.0, 2.0, 1, 0.0, {}, j != 2, "" if j != 2 else "gradient")
+        moved = warm_start._replace(B=warm_start.B + 0.01 * j)
+        return em.FitResult(spec, moved, 0.0, 0.0, None, None, cert, {"all_degenerate": j == 1})
+
+    monkeypatch.setattr(em, "fit", fake)
+    return calls
+
+
+def test_degenerate_origins_keep_and_uncertified_origins_are_used(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # T28
+    spec = ModelSpec(K=2, N=3, F=2)
+    f, y, _ = simulate.simulate(random_params(spec, seed=181), spec, 360, key_for(181, TEST, 1))
+    panel = split_panel(f, y, 240)
+    train = em.fit_result(random_params(spec, seed=181), f, y, jnp.ones(360), spec, None, {})
+    calls = fake_origin_fits(monkeypatch)
+    fc = forecast.rolling_hmm("hmm_rolling", rolling_cfg(), panel, train)
+    assert calls == [280, 320]  # one refit per origin after the first, on the earlier days
+    assert [b[0] for b in fc.blocks] == [240, 280, 320]
+    assert np.array_equal(np.asarray(fc.blocks[1][2].B), np.asarray(train.params.B))
+    assert fc.origins[1]["kept_previous"] and not fc.origins[2]["kept_previous"]
+    assert fc.origins[2]["certified"] is False and fc.origins[2]["reason"] == "gradient"
+    assert np.allclose(np.asarray(fc.blocks[2][2].B), np.asarray(train.params.B) + 0.02)
+
+
+def test_masked_prefixes_equal_truncated_arrays() -> None:  # T28
+    spec = ModelSpec(K=2, N=3, F=2, scale_link="shared")
+    params = random_params(spec, seed=182)
+    f, y, _ = simulate.simulate(params, spec, 300, key_for(182, TEST, 1))
+    mask = jnp.asarray(np.arange(300) < 250, dtype=jnp.float64)
+    masked = likelihood.posterior(params, f, y, spec, mask)
+    alone = likelihood.posterior(params, f[:250], y[:250], spec)
+    assert float(masked.loglik) == pytest.approx(float(alone.loglik), rel=1e-12)
+    for name, rows in (("gamma", 250), ("xi", 249), ("joint_score", 250), ("cond_score", 250)):
+        a, b = np.asarray(getattr(masked, name))[:rows], np.asarray(getattr(alone, name))
+        assert np.allclose(a, b, rtol=1e-12, atol=1e-14), name
+
+
+def test_a_train_fit_ignores_the_test_days() -> None:  # T28
+    spec = ModelSpec(K=2, N=3, F=2)
+    f, y, _ = simulate.simulate(random_params(spec, seed=183), spec, 300, key_for(183, TEST, 1))
+    est = rolling_cfg().estimation
+    key = key_for(1, INIT, 2, 0, 1)
+    base = em.fit(split_panel(f, y, 220), spec, est, key, n_days=220)
+    for poison_f, poison_y in ((draws(184, (80, 2), 1), draws(184, (80, 3), 2)), (np.inf, np.inf)):
+        bad = split_panel(f.at[220:].set(poison_f), y.at[220:].set(poison_y), 220)
+        again = em.fit(bad, spec, est, key, n_days=220)
+        eta_a = np.asarray(to_unconstrained(base.params, spec))
+        eta_b = np.asarray(to_unconstrained(again.params, spec))
+        assert np.array_equal(eta_a, eta_b)
+
+
+def test_without_a_regime_model_only_the_benchmarks_remain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # T49
+    spec2 = ModelSpec(K=2, N=3, F=2)
+    f, y, _ = simulate.simulate(random_params(spec2, seed=185), spec2, 360, key_for(185, TEST, 1))
+    panel = split_panel(f, y, 240)
+    fits = {
+        m: em.fit_result(random_params(s, seed=185), f, y, jnp.ones(360), s, None, {})
+        for m, s in (("k2_independent", spec2), ("k1_independent", ModelSpec(K=1, N=3, F=2)))
+    }
+    fake_origin_fits(monkeypatch)
+    cfg = rolling_cfg()
+    names = [fc.name for fc in forecast.build_forecasters(cfg, panel, fits, None)]
+    assert names == ["ols60_gauss", "ols60_t"]
+    labelled = forecast.build_forecasters(cfg, panel, fits, "k2_independent", exploratory=True)
+    assert [fc.name for fc in labelled][:3] == ["hmm_frozen", "hmm_rolling", "static_rolling"]
+    assert all(fc.exploratory for fc in labelled[:3]) and not labelled[3].exploratory

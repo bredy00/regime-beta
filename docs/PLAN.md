@@ -149,7 +149,7 @@ Done when: T19, T20, T33, T34, T36, T38, T42, T44 and T45 pass, and `results/def
 
 Files: `evaluation/forecast.py`, `evaluation/calibration.py`, `evaluation/betas.py`, `evaluation/diagnostics.py`, `experiment/run.py`, tests.
 
-- [ ] **V1** The `Forecaster` protocol (SPEC 9.4), the forecasters of SPEC 8.3 with the leverage factor and shrunk residual correlations (`shrink_correlation`), the K = 1 fallback of SPEC 8.5, and the rolling origin of SPEC 8.4 with masked prefixes and its rule for uncertified and degenerate origin fits. Tests T28, T35 and T49.
+- [x] **V1** The `Forecaster` protocol (SPEC 9.4), the forecasters of SPEC 8.3 with the leverage factor and shrunk residual correlations (`shrink_correlation`), the K = 1 fallback of SPEC 8.5, and the rolling origin of SPEC 8.4 with masked prefixes and its rule for uncertified and degenerate origin fits. Tests T28, T35 and T49.
 - [ ] **V2** `compare`: EWC and stationary-bootstrap tests, decision p-value, Holm over the two primary pairs, Newey–West for continuity, influence share, episode-excluded p-value (SPEC 8.5).
 - [ ] **V3** Beta paths, the rolling OLS loading and the path comparison (SPEC 5.6, 5.7, 8.7).
 - [ ] **V4** `rq1_table`: primary contrasts with difference and equivalence tests, classes and exclusion bounds; the level tests of β < 1; the log dispersion ratio; the secondary family with BH (SPEC 5.10, 7.8, 8.8). Then `k_sensitivity`: the same statistics with their standard errors, without decisions, for every certified full-sample fit with the link of `M_A` and K ≥ 2. Tests T47 and T50.
