@@ -9,7 +9,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from regime_beta.config import EstimationConfig, load_config
+from regime_beta.config import Config, EstimationConfig, load_config
 from regime_beta.core.arrays import PanelArrays
 from regime_beta.core.keys import INIT, TEST, key_for
 from regime_beta.inference import em
@@ -131,3 +131,41 @@ def simulated(spec: ModelSpec, days: int, seed: int) -> tuple[jnp.ndarray, jnp.n
     truth = random_params(spec, seed=seed)
     f, y, s = simulate.simulate(truth, spec, days, key_for(seed, TEST, 1))
     return f, y, np.asarray(s)
+
+
+def smoke_config(root: Path) -> Config:
+    """configs/smoke.toml with every data, results and figures path inside root."""
+    from regime_beta.config import load_config
+
+    base = load_config("configs/smoke.toml")
+    data = replace(base.data, processed_dir=root / "processed", raw_dir=root / "raw")
+    report = replace(base.report, results_dir=root / "results", figures_dir=root / "figures")
+    return replace(base, data=data, report=report)
+
+
+def write_synthetic_panel(cfg: Config, seed: int, K: int = 2) -> PanelArrays:
+    """A panel with the shape, dates and split of cfg, simulated from random K-regime
+    parameters with a fixed key, saved where cfg.processed_dir points (SPEC 11, T39)."""
+    import pandas as pd
+
+    from regime_beta.data.panel import data_id, save_panel, to_arrays
+
+    data = cfg.data
+    dates = pd.bdate_range(data.start, data.end, name="date")
+    spec = ModelSpec(K=K, N=len(data.tickers), F=len(data.factors))
+    f, y, _ = simulate.simulate(
+        random_params(spec, seed=seed), spec, len(dates), key_for(seed, TEST, 9)
+    )
+    panel = pd.DataFrame(index=dates)
+    panel["split"] = np.where(dates >= pd.Timestamp(data.test_start), "test", "train")
+    for j, name in enumerate(data.factors):
+        panel[name] = np.asarray(f, dtype=np.float64)[:, j]
+    panel["RF"] = 0.005
+    for i, name in enumerate(data.tickers):
+        panel[name] = np.asarray(y, dtype=np.float64)[:, i]
+    meta = {
+        "data_id": data_id(panel),
+        "raw_sha256": {"etf_prices": "0" * 64, "french_factors": "0" * 64},
+    }
+    save_panel(panel, meta, cfg.processed_dir)
+    return to_arrays(panel, data)

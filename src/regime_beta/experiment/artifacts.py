@@ -141,6 +141,14 @@ def write_csv(path: Path, frame: pd.DataFrame) -> None:
     path.write_text(text, encoding="ascii", newline="\n")
 
 
+def write_parquet(path: Path, frame: pd.DataFrame) -> None:
+    """Write a parquet artifact without the index; pyarrow writes no timestamps, so identical
+    frames give identical bytes."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    frame.to_parquet(path, index=False)
+
+
 def read_json(path: Path) -> dict[str, Any]:
     return json.loads(Path(path).read_text(encoding="ascii"))
 

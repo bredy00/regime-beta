@@ -3,14 +3,19 @@ inputs/<step>.json, and writes its own artifacts through experiment.artifacts (S
 
 from __future__ import annotations
 
+import json
+import time
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
+import numpy as np
 import pandas as pd
 
-from regime_beta.config import Config
+from regime_beta.config import PANEL_META_FILE, Config
+from regime_beta.core.arrays import PanelArrays
 from regime_beta.data.french import read_french_zip
-from regime_beta.data.panel import build_panel, save_panel
+from regime_beta.data.panel import build_panel, data_id, load_panel, save_panel, to_arrays
 from regime_beta.data.qa import format_report, run_checks
 from regime_beta.data.sources import (
     download_etf_prices,
@@ -18,6 +23,9 @@ from regime_beta.data.sources import (
     read_sidecar,
     sha256_file,
 )
+from regime_beta.evaluation import selection
+from regime_beta.experiment import artifacts, fitting
+from regime_beta.inference import bootstrap as boot
 
 RAW_ROLES = ("etf_prices", "french_factors")
 
@@ -74,6 +82,12 @@ def fetch(cfg: Config, refresh: bool = False, pinned: dict[str, str] | None = No
     return path
 
 
+def _load(cfg: Config) -> tuple[PanelArrays, str, dict[str, Any]]:
+    panel = load_panel(cfg.processed_dir)
+    meta = json.loads((cfg.processed_dir / PANEL_META_FILE).read_text(encoding="utf-8"))
+    return to_arrays(panel, cfg.data), data_id(panel), meta
+
+
 def fit(cfg: Config, models: Sequence[str] | None = None) -> Path:
     """Fit every candidate model (default: cfg.model_ids()) on train and full sample, in
     increasing K for each link and sample so that the K - 1 fit supplies split candidates
@@ -81,13 +95,95 @@ def fit(cfg: Config, models: Sequence[str] | None = None) -> Path:
     stability, and write the selection table (BIC weights, reliability, answer spread,
     eligibility, the BIC choices and the analysis models M_A and M_A_train) and per-model
     artifacts. PLAN I6."""
-    raise NotImplementedError("experiment.run.fit (PLAN I6)")
+    started = time.perf_counter()
+    arrays, did, meta = _load(cfg)
+    fits, pooled = fitting.fit_models(cfg, arrays, models)
+    T = {"full": arrays.T, "train": arrays.n_train}
+    table = selection.selection_table(
+        fits, T, tolerance=cfg.evaluation.sesoi / 2, min_regimes=cfg.evaluation.min_regimes
+    )
+    out = cfg.results_dir
+    artifacts.write_csv(out / "selection.csv", table)
+    for model in sorted({m for m, _ in fits}):
+        full = fits[(model, "full")]
+        frame, df_rob = fitting.estimates_frame(
+            full, arrays, pooled[(model, "full")], cfg.inference.robust_terms
+        )
+        record = fitting.params_record(model, full, fits.get((model, "train")), pooled, df_rob)
+        artifacts.write_json(out / model / "params.json", record)
+        artifacts.write_csv(out / model / "estimates.csv", frame)
+        artifacts.write_csv(out / model / "regimes.csv", fitting.regimes_frame(full, arrays))
+    star = table.loc[table["selected"] & (table["sample"] == "full"), "model"]
+    print(f"fit: M_star {star.iloc[0] if len(star) else 'none'}; " + "; ".join(
+        f"{s}: analysis {table.loc[table['sample'] == s, 'analysis_status'].iloc[0]}"
+        for s in table["sample"].unique()
+    ))  # fmt: skip
+    artifacts.write_inputs(cfg, "fit", did)
+    artifacts.update_manifest(
+        cfg, "fit", {"data_id": did, "panel_meta": meta, "models": sorted({m for m, _ in fits})}
+    )
+    artifacts.record_timing(cfg, "fit", time.perf_counter() - started)
+    return out
+
+
+def boot_models(cfg: Config, table: pd.DataFrame) -> list[str]:
+    """inference.boot_models: "analysis" is M_A, or the exploratory fit of SPEC 8.1 when BIC
+    selects one regime; otherwise the listed model ids."""
+    if cfg.inference.boot_models != "analysis":
+        return list(cfg.inference.boot_models)
+    full = table[table["sample"] == "full"]
+    chosen = full.loc[full["analysis"].astype(bool), "model"]
+    if len(chosen):
+        return [str(chosen.iloc[0])]
+    k = max(2, cfg.evaluation.min_regimes)
+    fallback = selection.exploratory_fallback(table, "full", k)
+    return [] if fallback is None else [fallback]
 
 
 def bootstrap(cfg: Config) -> Path:
     """Parametric bootstrap for inference.boot_models with alignment, decisions and
-    diagnostics. PLAN I6."""
-    raise NotImplementedError("experiment.run.bootstrap (PLAN I6)")
+    diagnostics. PLAN I6.
+
+    Writes se_boot and the 95% percentile interval into {model}/estimates.csv, the aligned
+    replicate draws of every quantity to {model}/bootstrap.parquet (one column per
+    estimates row) and the counts to {model}/bootstrap.json."""
+    started = time.perf_counter()
+    arrays, did, _ = _load(cfg)
+    artifacts.check_inputs(cfg, "fit", did)
+    out = cfg.results_dir
+    table = artifacts.read_csv(out / "selection.csv")
+    models = boot_models(cfg, table)
+    for model in models:
+        record = artifacts.read_json(out / model / "params.json")
+        fit_, sigma0 = fitting.load_fit(cfg, record, model, arrays)
+        result = boot.bootstrap(fit_, arrays, cfg.estimation, cfg.inference, sigma0)
+        draws = fitting.bootstrap_draws(fit_, arrays, result)
+        estimates = artifacts.read_csv(out / model / "estimates.csv")
+        for column in ("quantity", "ticker", "factor"):
+            estimates[column] = estimates[column].fillna("").astype("string")
+        if len(draws) > 1:
+            estimates["se_boot"] = draws.std(axis=0, ddof=1)
+            estimates["ci_lo"] = np.percentile(draws, 2.5, axis=0)
+            estimates["ci_hi"] = np.percentile(draws, 97.5, axis=0)
+        artifacts.write_csv(out / model / "estimates.csv", estimates)
+        frame = pd.DataFrame(draws, columns=[str(i) for i in range(draws.shape[1])])
+        artifacts.write_parquet(out / model / "bootstrap.parquet", frame)
+        share = result.n_excluded / max(result.n_requested, 1)
+        artifacts.write_json(
+            out / model / "bootstrap.json",
+            {
+                "model": model, "n_requested": result.n_requested,
+                "n_excluded": result.n_excluded, "n_relabelled": result.n_relabelled,
+                "excluded_share": share,
+                "excluded_flag": share > cfg.inference.max_excluded_share,
+            },
+        )  # fmt: skip
+        print(f"bootstrap: {model}: {len(draws)} of {result.n_requested} replicates kept, "
+              f"{result.n_relabelled} relabelled")  # fmt: skip
+    artifacts.write_inputs(cfg, "bootstrap", did)
+    artifacts.update_manifest(cfg, "bootstrap", {"models": models})
+    artifacts.record_timing(cfg, "bootstrap", time.perf_counter() - started)
+    return out
 
 
 def evaluate(cfg: Config) -> Path:
