@@ -3,18 +3,25 @@ and certificate (T18, T32), the fit driver (T8, T9) and golden fits (T43)."""
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pandas as pd
 import pytest
 from helpers import draws, random_params, spd, uniforms
 from scipy import optimize
 
-from regime_beta.core.keys import TEST, key_for
+from regime_beta.config import load_config
+from regime_beta.core.arrays import PanelArrays
+from regime_beta.core.keys import INIT, TEST, key_for
 from regime_beta.inference import em
 from regime_beta.model import simulate
 from regime_beta.model.likelihood import PooledScale
 from regime_beta.model.spec import ModelSpec
+
+DEFAULT_EST = load_config("configs/default.toml").estimation
 
 
 def simulated(spec: ModelSpec, days: int, seed: int) -> tuple[jnp.ndarray, jnp.ndarray, np.ndarray]:
@@ -141,3 +148,113 @@ def test_batched_step_equals_single_steps() -> None:
         new, obj = em.em_step(start, f, y, jnp.ones(200), None, spec)
         assert float(obj_b[i]) == pytest.approx(float(obj), rel=1e-12)
         assert np.allclose(np.asarray(new_b.B[i]), np.asarray(new.B), rtol=1e-10)
+
+
+# --- E2: start candidates and the EM loop ----------------------------------------------------
+
+
+def panel_of(f: jnp.ndarray, y: jnp.ndarray) -> PanelArrays:
+    days = f.shape[0]
+    dates = np.arange(days).astype("datetime64[D]")
+    return PanelArrays(
+        dates, np.asarray(f), np.asarray(y), np.zeros(days, bool), ("f0", "f1"), ("a", "b", "c")
+    )
+
+
+def test_volatility_and_random_candidates() -> None:
+    spec = ModelSpec(K=3, N=3, F=2)
+    f, y, _ = simulated(spec, 500, 100)
+    est = replace(DEFAULT_EST, n_short=10)
+    key = key_for(1, INIT, 3, 0, 0, 0)
+    paths = em.init_candidates(panel_of(f, y), spec, est, key)
+    assert paths.shape == (10, 500) and paths.min() >= 0 and paths.max() <= 2
+    vol = pd.Series(np.asarray(f)[:, 0]).rolling(21).std().bfill().to_numpy()
+    means = [vol[paths[0] == k].mean() for k in range(3)]
+    assert means[0] < means[1] < means[2]  # lowest volatility first
+    assert np.array_equal(paths, em.init_candidates(panel_of(f, y), spec, est, key))
+    other = em.init_candidates(panel_of(f, y), spec, est, key_for(1, INIT, 3, 0, 0, 1))
+    assert not np.array_equal(paths[2:], other[2:])  # escalation rounds draw fresh paths
+    stays = np.mean(paths[2:, 1:] == paths[2:, :-1])
+    assert abs(stays - est.init_persistence) < 0.02
+    single = em.init_candidates(panel_of(f, y), ModelSpec(K=1, N=3, F=2), est, key)
+    assert single.shape == (1, 500) and not single.any()
+
+
+def test_split_candidates_come_from_the_previous_fit() -> None:
+    spec2 = ModelSpec(K=2, N=3, F=2)
+    f, y, _ = simulated(spec2, 400, 101)
+    previous = em.run_em(
+        random_params(spec2, seed=102), panel_of(f, y), spec2, DEFAULT_EST, None, 50
+    )
+    spec3 = ModelSpec(K=3, N=3, F=2)
+    est = replace(DEFAULT_EST, n_short=6)
+    paths = em.init_candidates(panel_of(f, y), spec3, est, key_for(1, INIT, 3, 0, 0, 0), previous)
+    base = np.asarray(previous.posterior.gamma).argmax(axis=1)
+    vol = pd.Series(np.asarray(f)[:, 0]).rolling(21).std().bfill().to_numpy()
+    for j in range(2):
+        split = paths[2 + j]
+        moved = (base == j) & (vol > np.median(vol[base == j]))
+        assert np.array_equal(split, np.where(moved, 2, base))
+
+
+def test_paths_become_parameters_without_zero_transitions() -> None:
+    spec = ModelSpec(K=2, N=3, F=2, scale_link="shared")
+    f, y, _ = simulated(spec, 300, 103)
+    path = (np.arange(300) >= 150).astype(np.int32)  # one move only
+    params = em.params_from_paths(jnp.asarray(path[None]), f, y, jnp.ones(300), None, spec)
+    a = np.asarray(params.A)[0]
+    assert (a > 0).all() and np.allclose(a.sum(axis=1), 1)
+    assert np.allclose(np.asarray(params.nu_e)[0], spec.nu_init)
+    assert np.allclose(np.asarray(params.mu)[0, 0], np.asarray(f)[:150].mean(axis=0))
+
+
+def test_run_em_reaches_the_tolerance_and_reports_it() -> None:
+    spec = ModelSpec(K=2, N=3, F=2)
+    f, y, _ = simulated(spec, 600, 104)
+    est = replace(DEFAULT_EST, em_tol=1e-9)
+    fit = em.run_em(random_params(spec, seed=105), panel_of(f, y), spec, est, None, 3000)
+    assert fit.diagnostics["converged"] and fit.diagnostics["iterations"] < 3000
+    assert np.isfinite(fit.objective) and fit.loglik >= fit.objective
+    assert float(fit.posterior.loglik) == pytest.approx(fit.loglik)
+
+
+def test_a_drop_of_the_objective_aborts_em(monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = ModelSpec(K=2, N=3, F=2)
+    f, y, _ = simulated(spec, 200, 106)
+    real = em.em_step_batch
+    calls = {"n": 0}
+
+    def falling(*args: object, **kwargs: object) -> tuple:
+        new, obj = real(*args, **kwargs)
+        calls["n"] += 1
+        return new, obj - 10.0 * calls["n"]  # a step that lowers the objective
+
+    monkeypatch.setattr(em, "em_step_batch", falling)
+    with pytest.raises(em.EMDescentError, match="dropped"):
+        em.run_em(random_params(spec, seed=107), panel_of(f, y), spec, DEFAULT_EST, None, 20)
+
+
+def test_a_small_em_round_ignores_the_days_after_the_sample() -> None:
+    spec = ModelSpec(K=2, N=3, F=2)
+    f, y, _ = simulated(spec, 400, 108)
+    est = replace(DEFAULT_EST, n_short=6, n_long=3, em_tol=1e-8)
+    key = key_for(1, INIT, 2, 0, 1, 0)
+    runs = em.small_em_round(panel_of(f, y), spec, est, key, None, n_days=300)
+    assert runs.objective.shape == (3,) and np.isfinite(runs.objective).all()
+    assert runs.converged.all()
+    poisoned = panel_of(f.at[300:].set(jnp.inf), y.at[300:].set(jnp.nan))
+    again = em.small_em_round(poisoned, spec, est, key, None, n_days=300)
+    assert np.array_equal(runs.objective, again.objective)
+    assert np.array_equal(np.asarray(runs.params.B), np.asarray(again.params.B))
+
+
+def test_optima_are_ranked_after_dropping_degenerate_runs() -> None:
+    obj = np.array([-100.0, -99.995, -90.0, -100.02, -103.0, -120.0, np.nan, -99.999])
+    degenerate = np.array([False, False, True, False, False, False, False, False])
+    ranking = em.rank_optima(obj, degenerate, DEFAULT_EST)  # distinct 0.01, window 5 nats
+    assert ranking.order.tolist() == [1, 7, 0, 3, 4, 5]  # degenerate and failed runs dropped
+    assert ranking.best_hits == 3
+    assert ranking.optima.tolist() == [1, 3, 4, 5]
+    assert ranking.competitive.tolist() == [3, 4]
+    none = em.rank_optima(obj[:3], np.ones(3, bool), DEFAULT_EST)
+    assert none.best_hits == 0 and none.order.size == 0 and none.competitive.size == 0

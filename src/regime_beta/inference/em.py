@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from functools import partial
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+import numpy as np
+import pandas as pd
 from jax.scipy.linalg import cho_factor, cho_solve
 
 from regime_beta.config import EstimationConfig
@@ -193,6 +196,57 @@ def em_step_batch(
     return jax.vmap(one, in_axes=(0, None, None, None, None))(params, F, Y, mask, sigma0)
 
 
+VOL_WINDOW = 21  # trading days of the rolling volatility behind the start candidates
+XI_FLOOR = 1e-6  # added to every transition of a start path: EM cannot leave an exact zero
+DESCENT_TOL = 1e-9  # a relative drop of the objective larger than this aborts EM (SPEC 6.4)
+
+
+class EMDescentError(RuntimeError):
+    """The penalised objective dropped. Every EM step is an exact maximiser, so a drop is a
+    bug, not noise (SPEC 6.4)."""
+
+
+class BatchRuns(NamedTuple):
+    """EM runs with a leading run axis."""
+
+    params: Params
+    objective: np.ndarray  # penalised objective at params; NaN for a run that broke down
+    iterations: np.ndarray
+    converged: np.ndarray
+
+
+class Ranking(NamedTuple):
+    """Run indices after the degeneracy check, ranked by objective (SPEC 6.3 steps 7 to 9)."""
+
+    order: np.ndarray  # every non-degenerate run, best first
+    best_hits: int  # runs at the best optimum
+    optima: np.ndarray  # the best run of each distinct optimum, best first
+    competitive: np.ndarray  # the other distinct optima within competitive_window of the best
+
+
+def rolling_vol(x: np.ndarray) -> np.ndarray:
+    """21-day rolling standard deviation, back-filled over the first 20 days (SPEC 6.3)."""
+    series = pd.Series(np.asarray(x, dtype=np.float64))
+    return series.rolling(VOL_WINDOW).std().bfill().to_numpy()
+
+
+def volatility_bins(vol: np.ndarray, k: int) -> np.ndarray:
+    """K equal-frequency bins by rank, lowest volatility first."""
+    ranks = np.argsort(np.argsort(vol, kind="stable"), kind="stable")
+    return (ranks * k // vol.shape[0]).astype(np.int32)
+
+
+def random_path(key: jax.Array, days: int, k: int, persistence: float) -> np.ndarray:
+    """A path of the chain that stays with probability persistence and otherwise moves to
+    one of the other K - 1 regimes with equal probability, started uniformly."""
+    k_start, k_stay, k_jump = jax.random.split(key, 3)
+    start = int(jax.random.randint(k_start, (), 0, k))
+    stay = np.asarray(jax.random.uniform(k_stay, (days - 1,))) < persistence
+    jump = np.asarray(jax.random.randint(k_jump, (days - 1,), 1, k))
+    steps = np.concatenate([[start], np.where(stay, 0, jump)])
+    return (np.cumsum(steps) % k).astype(np.int32)
+
+
 def init_candidates(
     panel: PanelArrays,
     spec: ModelSpec,
@@ -200,14 +254,155 @@ def init_candidates(
     key: jax.Array,
     previous: FitResult | None = None,
     n_short: int | None = None,
-) -> jax.Array:
+) -> np.ndarray:
     """(n_short, T) integer start paths (SPEC 6.3): two volatility candidates; K - 1 split
     candidates from previous (the K - 1 fit), each moving the days of one of its regimes
     whose 21-day market volatility is above that regime's median into a new regime; the rest
     random, with keys derived from ``key`` = key_for(seed, INIT, K, link_id, sample, round)
     by candidate index. n_short defaults to est.n_short (doubled in an escalation round).
-    PLAN E2."""
-    raise NotImplementedError("inference.em.init_candidates (PLAN E2)")
+    PLAN E2.
+
+    panel holds the sample's days only (panel.head(n_days)), so every statistic uses them
+    (SPEC 6.4). K = 1 gives the single path of regime 0."""
+    days, k = panel.T, spec.K
+    if k == 1:
+        return np.zeros((1, days), dtype=np.int32)
+    n_short = est.n_short if n_short is None else n_short
+    vol = rolling_vol(panel.F[:, 0])
+    paths = [volatility_bins(vol, k), volatility_bins(rolling_vol(panel.Y.mean(axis=1)), k)]
+    if previous is not None:
+        base = np.asarray(previous.posterior.gamma)[:days].argmax(axis=1).astype(np.int32)
+        for j in range(k - 1):
+            in_j = base == j
+            if in_j.any():
+                moved = in_j & (vol > np.median(vol[in_j]))
+                paths.append(np.where(moved, k - 1, base).astype(np.int32))
+    for c in range(len(paths), n_short):
+        paths.append(random_path(jax.random.fold_in(key, c), days, k, est.init_persistence))
+    return np.stack(paths[:n_short])
+
+
+def _skeleton(spec: ModelSpec) -> Params:
+    """Parameters whose nu fields (nu_init) and empty blocks the first M-step keeps."""
+    k, f, n = spec.K, spec.F, spec.N
+    empty = jnp.zeros((0,))
+    nu = jnp.full(k, spec.nu_init)
+    return Params(
+        A=jnp.full((k, k), 1.0 / k),
+        mu=jnp.zeros((k, f)) if spec.factor_block else empty,
+        sigma_f=jnp.tile(jnp.eye(f), (k, 1, 1)) if spec.factor_block else empty,
+        nu_f=nu if spec.has_nu_f else empty,
+        B=jnp.zeros((k, f + 1, n)),
+        sigma_e=jnp.tile(jnp.eye(n), (k, 1, 1)),
+        nu_e=nu if spec.has_nu_e else empty,
+    )
+
+
+@partial(jax.jit, static_argnames=("spec",))
+def params_from_paths(
+    paths: jax.Array,
+    F: jax.Array,
+    Y: jax.Array,
+    mask: jax.Array,
+    sigma0: PooledScale | None,
+    spec: ModelSpec,
+) -> Params:
+    """Start parameters from paths (n, T) (SPEC 6.3 step 4): gamma one-hot, xi_t = gamma_t
+    gamma_t+1' + 1e-6, u = 1, nu = nu_init, and one M-step without the nu update."""
+    skeleton = _skeleton(spec)
+
+    def one(path: jax.Array) -> Params:
+        gamma = jax.nn.one_hot(path, spec.K, dtype=F.dtype)
+        xi = gamma[:-1, :, None] * gamma[1:, None, :] + XI_FLOOR
+        ones = jnp.ones_like(gamma)
+        return m_step(gamma, xi, ones, ones, F, Y, mask, skeleton, spec, sigma0, update_nu=False)
+
+    return jax.vmap(one)(paths)
+
+
+def _where_runs(flags: np.ndarray, new: Params, old: Params) -> Params:
+    def pick(a: jax.Array, b: jax.Array) -> jax.Array:
+        return jnp.where(jnp.asarray(flags).reshape((-1,) + (1,) * (a.ndim - 1)), a, b)
+
+    return jax.tree.map(pick, new, old)
+
+
+def run_batch(
+    params: Params,
+    F: jax.Array,
+    Y: jax.Array,
+    mask: jax.Array,
+    spec: ModelSpec,
+    sigma0: PooledScale | None,
+    max_iter: int,
+    tol: float,
+) -> BatchRuns:
+    """EM for a batch of runs until |O_new - O_old| < tol |O_old| or max_iter updates (SPEC
+    6.4). A finished run is frozen; a run whose objective stops being finite is frozen with a
+    NaN objective and is degenerate. A drop larger than 1e-9 in relative terms raises
+    EMDescentError."""
+    runs = params.A.shape[0]
+    active = np.ones(runs, dtype=bool)
+    failed = np.zeros(runs, dtype=bool)
+    converged = np.zeros(runs, dtype=bool)
+    iterations = np.zeros(runs, dtype=np.int64)
+    prev = np.full(runs, np.nan)
+    for step in range(max_iter + 1):
+        new, obj = em_step_batch(params, F, Y, mask, sigma0, spec=spec)
+        obj = np.asarray(obj)
+        broken = active & ~np.isfinite(obj)
+        failed |= broken
+        active &= ~broken
+        if step > 0:
+            dropped = active & (obj < prev - DESCENT_TOL * np.abs(prev))
+            if dropped.any():
+                i = int(np.flatnonzero(dropped)[0])
+                raise EMDescentError(
+                    f"the EM objective of {spec.name} dropped from {prev[i]:.17g} to "
+                    f"{obj[i]:.17g} at iteration {step} of run {i}; every step is an exact "
+                    "maximiser, so this is a bug (SPEC 6.4)"
+                )
+            done = active & (np.abs(obj - prev) < tol * np.abs(prev))
+            converged |= done
+            active &= ~done
+        if step == max_iter or not active.any():
+            break
+        prev = np.where(active, obj, prev)
+        params = _where_runs(active, new, params)
+        iterations += active
+    return BatchRuns(params, np.where(failed, np.nan, obj), iterations, converged)
+
+
+def day_mask(T: int, n_days: int | None = None) -> jax.Array:
+    """mask[t] = t < n_days (default: every day) (SPEC 6.4)."""
+    n = T if n_days is None else n_days
+    return jnp.asarray(np.arange(T) < n, dtype=jnp.float64)
+
+
+_e_step = jax.jit(e_step, static_argnames=("spec",))
+
+
+def fit_result(
+    params: Params,
+    F: jax.Array,
+    Y: jax.Array,
+    mask: jax.Array,
+    spec: ModelSpec,
+    sigma0: PooledScale | None,
+    diagnostics: dict[str, object] | None = None,
+) -> FitResult:
+    """Wrap one parameter set with its posterior, log-likelihood and objective."""
+    post, _, _, obj = _e_step(params, F, Y, mask, spec=spec, sigma0=sigma0)
+    return FitResult(
+        spec=spec,
+        params=params,
+        loglik=float(post.loglik),
+        objective=float(obj),
+        posterior=post,
+        free=None,
+        certificate=None,
+        diagnostics=dict(diagnostics or {}),
+    )
 
 
 def run_em(
@@ -217,9 +412,73 @@ def run_em(
     est: EstimationConfig,
     sigma0: PooledScale | None,
     max_iter: int,
+    n_days: int | None = None,
 ) -> FitResult:
-    """EM from params until em_tol or max_iter; aborts on a drop of the objective (SPEC 6.4)."""
-    raise NotImplementedError("inference.em.run_em (PLAN E2)")
+    """EM from params until em_tol or max_iter; aborts on a drop of the objective (SPEC 6.4).
+    diagnostics records "iterations", "converged" and "n_days"."""
+    F, Y = jnp.asarray(panel.F), jnp.asarray(panel.Y)
+    mask = day_mask(panel.T, n_days)
+    batch = jax.tree.map(lambda x: x[None], params)
+    runs = run_batch(batch, F, Y, mask, spec, sigma0, max_iter, est.em_tol)
+    diagnostics = {
+        "iterations": int(runs.iterations[0]),
+        "converged": bool(runs.converged[0]),
+        "n_days": panel.T if n_days is None else n_days,
+    }
+    single = jax.tree.map(lambda x: x[0], runs.params)
+    return fit_result(single, F, Y, mask, spec, sigma0, diagnostics)
+
+
+def small_em_round(
+    panel: PanelArrays,
+    spec: ModelSpec,
+    est: EstimationConfig,
+    key: jax.Array,
+    sigma0: PooledScale | None,
+    previous: FitResult | None = None,
+    n_days: int | None = None,
+    scale: int = 1,
+) -> BatchRuns:
+    """Steps 1 to 6 of SPEC 6.3 for one round: candidates from the sample's days, short_iter
+    EM iterations from each, and the n_long best continued to em_tol or em_max_iter. scale = 2
+    doubles n_short and n_long (the escalation round, with round = 1 in key). The long runs
+    come back in the order of their short-run objectives, best first."""
+    F, Y = jnp.asarray(panel.F), jnp.asarray(panel.Y)
+    n = panel.T if n_days is None else n_days
+    mask = day_mask(panel.T, n)
+    paths = init_candidates(panel.head(n), spec, est, key, previous, scale * est.n_short)
+    paths = np.pad(paths, ((0, 0), (0, panel.T - n)))
+    starts = params_from_paths(jnp.asarray(paths), F, Y, mask, sigma0, spec=spec)
+    short = run_batch(starts, F, Y, mask, spec, sigma0, est.short_iter, est.em_tol)
+    score = np.where(np.isfinite(short.objective), -short.objective, np.inf)
+    best = np.argsort(score, kind="stable")[: scale * est.n_long]
+    chosen = jax.tree.map(lambda x: x[best], short.params)
+    return run_batch(chosen, F, Y, mask, spec, sigma0, est.em_max_iter, est.em_tol)
+
+
+def rank_optima(objectives: np.ndarray, degenerate: np.ndarray, est: EstimationConfig) -> Ranking:
+    """Steps 7 to 9 of SPEC 6.3 on polished objectives: drop degenerate and broken runs, rank
+    the rest, treat objectives within distinct_tol of an optimum's best run as that optimum,
+    count best_hits and list the competitive optima."""
+    obj = np.asarray(objectives, dtype=np.float64)
+    ok = ~np.asarray(degenerate, dtype=bool) & np.isfinite(obj)
+    order = np.flatnonzero(ok)[np.argsort(-obj[ok], kind="stable")]
+    if order.size == 0:
+        return Ranking(order, 0, order, order)
+    best = obj[order[0]]
+    optima, top = [], np.inf
+    for i in order:
+        if obj[i] < top - est.distinct_tol:
+            optima.append(i)
+            top = obj[i]
+    optima = np.asarray(optima, dtype=np.int64)
+    rest = optima[1:]
+    return Ranking(
+        order=order,
+        best_hits=int(np.sum(obj[order] >= best - est.distinct_tol)),
+        optima=optima,
+        competitive=rest[obj[rest] >= best - est.competitive_window],
+    )
 
 
 def fit(

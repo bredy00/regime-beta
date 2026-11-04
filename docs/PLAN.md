@@ -98,7 +98,7 @@ Done when: T12, T13, T16, T17 and T21 pass.
 Files: `inference/em.py`, `inference/refine.py`, `tests/test_inference.py`, `tests/golden/`.
 
 - [x] **E1** Jitted `e_step` and `m_step` for both scale links, with the data and the day mask as arguments, so each (K, link) compiles once for every sample (SPEC 6.1, 6.2, 6.4). Tests T5, T7 and T22.
-- [ ] **E2** Small-EM (SPEC 6.3):
+- [x] **E2** Small-EM (SPEC 6.3):
   - candidates: volatility bins, split candidates from the K − 1 fit, random paths;
   - short runs, then long runs to `em_tol`;
   - every long run polished, degenerate fits dropped, `best_hits` counted;
