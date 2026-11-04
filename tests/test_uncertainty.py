@@ -7,12 +7,13 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from helpers import panel_of, random_params, simulated
+from helpers import draws, panel_of, random_params, simulated, uniforms
+from scipy import stats
 
 from regime_beta.config import load_config
 from regime_beta.core.arrays import PanelArrays
 from regime_beta.core.keys import INIT, TEST, key_for
-from regime_beta.inference import em, information, robust
+from regime_beta.inference import bootstrap, em, information, robust
 from regime_beta.model import likelihood, moments, simulate
 from regime_beta.model.params import coordinate_names, from_unconstrained, to_unconstrained
 from regime_beta.model.spec import ModelSpec
@@ -201,3 +202,145 @@ def test_robust_intervals_cover(design: str) -> None:  # T34
     assert min(coverage.values()) >= 0.91
     if design != "garch":
         assert 0.9 <= ratio <= 1.1
+
+
+# --- I3: bootstrap, alignment, decisions (T19, T20, T36, T42, T47) -------------------------
+
+
+def similar_regimes_fit() -> tuple[PanelArrays, em.FitResult]:
+    """K = 3 with regimes 1 and 2 of nearly equal market variance but different loadings."""
+    spec = ModelSpec(K=3, N=3, F=2)
+    truth = random_params(spec, seed=150)
+    truth = truth._replace(sigma_f=truth.sigma_f.at[2].set(1.05 * truth.sigma_f[1]))
+    truth = truth._replace(nu_f=truth.nu_f.at[2].set(truth.nu_f[1]))
+    f, y, _ = simulate.simulate(truth, spec, 1500, key_for(150, TEST, 1))
+    panel = panel_of(f, y)
+    return panel, em.fit(panel, spec, DEFAULT_EST, key_for(1, INIT, 3, 0, 0), warm_start=truth)
+
+
+smoothed = jax.jit(likelihood.posterior, static_argnames=("spec",))
+
+
+def test_alignment_restores_permuted_replicates() -> None:  # T20
+    panel, fit = similar_regimes_fit()
+    spec = fit.spec
+    info = information.observed_information(fit, panel, None)
+    idx = information.free_index(fit)
+    eta_hat = np.asarray(to_unconstrained(fit.params, spec))
+    se_full = np.full(eta_hat.shape, np.nan)
+    se_full[idx] = np.sqrt(np.diag(np.asarray(info.cov_obs)))
+    gamma_hat = np.asarray(fit.posterior.gamma)
+    for r in range(100):
+        eta_rep = eta_hat.copy()
+        eta_rep[idx] += se_full[idx] * draws(151, (idx.size,), r)
+        rep = from_unconstrained(jnp.asarray(eta_rep), spec)
+        pi = np.argsort(uniforms(152, (3,), r))
+        shuffled = bootstrap.permute(rep, pi)
+        gamma_rep = np.asarray(smoothed(shuffled, panel.F, panel.Y, spec=spec).gamma)
+        assert np.array_equal(bootstrap.align_posterior(gamma_hat, gamma_rep), np.argsort(pi))
+        by_cost = bootstrap.align_parameters(
+            bootstrap.regime_coordinates(eta_hat, spec),
+            bootstrap.regime_coordinates(np.asarray(to_unconstrained(shuffled, spec)), spec),
+            bootstrap.regime_coordinates(se_full, spec),
+        )
+        assert np.array_equal(by_cost, np.argsort(pi))
+
+
+def test_decision_interval_is_dual_to_the_p_value() -> None:  # T36
+    deviations = np.round(draws(153, (1999,), 1) * 1024) / 1024  # dyadic: exact arithmetic
+    for estimate in np.arange(-64, 65) / 16:
+        d = bootstrap.decide(estimate, estimate + deviations, 0.6, 0.5, 63, 0.10)
+        ranked = np.sort(np.abs(deviations))[::-1]
+        c_boot = ranked[99]  # the 100th largest deviation
+        assert d.half_width == max(c_boot, stats.t.ppf(0.975, 63) * 0.5)
+        assert (abs(estimate) > d.half_width) == (d.p_dec <= 0.05)
+        assert d.p_dec == max(d.p_boot, d.p_rob)
+    tie = np.sort(np.abs(deviations))[::-1][99]  # |estimate| equal to c_boot: not rejected
+    d = bootstrap.decide(tie, tie + deviations, 0.6, 1e-6, 63, 0.10)
+    assert d.p_boot == pytest.approx(101 / 2000) and d.p_dec > 0.05
+
+
+def test_equivalence_tests_hold_their_level_at_the_margin() -> None:  # T42
+    delta, se, n = 0.10, 0.04, 4000
+    estimates = delta + se * draws(154, (n,), 1)
+    noise = se * draws(154, (n, 1999), 2)
+    boot = np.array(
+        [
+            bootstrap.decide(e, e + z, se, se, 63, delta).p_equiv_boot
+            for e, z in zip(estimates, noise, strict=True)
+        ]
+    )
+    rob = np.array(
+        [
+            bootstrap.decide(e, e + z, se, se, 63, delta).p_equiv_rob
+            for e, z in zip(estimates, noise, strict=True)
+        ]
+    )
+    mcse = np.sqrt(0.05 * 0.95 / n)
+    for p in (boot, rob):
+        assert abs(np.mean(p <= 0.05) - 0.05) <= 3 * mcse
+
+
+def test_one_sided_p_values_and_the_exclusion_bound_by_hand() -> None:  # T47 (p-values)
+    est, null = 0.70, 0.81
+    devs = np.array(
+        [
+            -0.3,
+            -0.2,
+            -0.15,
+            -0.1,
+            -0.05,
+            0.0,
+            0.02,
+            0.05,
+            0.08,
+            0.1,
+            0.12,
+            0.15,
+            0.2,
+            0.25,
+            0.3,
+            0.35,
+            0.4,
+            0.5,
+            0.6,
+        ]
+    )
+    one = bootstrap.decide_one_sided(est, est + devs, 0.05, 0.06, 40, null)
+    assert one.p_boot == pytest.approx((1 + 3) / 20)  # devs <= est - null = -0.11
+    assert one.p_rob == pytest.approx(stats.t.cdf((est - null) / 0.06, 40))
+    assert one.p_dec == max(one.p_boot, one.p_rob)
+    assert one.se_boot == pytest.approx(np.std(devs, ddof=1))
+    deviations = draws(155, (1999,), 1)
+    d = bootstrap.decide(0.04, 0.04 + 0.05 * deviations, 0.05, 0.05, 63, 0.10)
+    c90 = np.sort(np.abs(0.05 * deviations))[::-1][199]  # the 200th largest
+    half90 = max(c90, stats.t.ppf(0.95, 63) * 0.05)
+    assert d.exclusion_bound == pytest.approx(
+        max(abs(0.04 - half90), abs(0.04 + half90)), rel=1e-12
+    )
+    small = bootstrap.decide(0.3, 0.3 + devs, 0.05, 0.06, 40, 0.10)
+    assert small.p_boot == pytest.approx((1 + np.sum(np.abs(devs) >= 0.3)) / 20)
+    assert bootstrap.classify(0.01, 0.20, 0.05) == "meaningful difference"
+    assert bootstrap.classify(0.01, 0.01, 0.05) == "trivial difference"
+    assert bootstrap.classify(0.30, 0.01, 0.05) == "equivalent"
+    assert bootstrap.classify(0.30, 0.20, 0.05) == "inconclusive"
+    assert bootstrap.classify(0.05, 0.05, 0.05) == "trivial difference"  # reject when p <= alpha
+
+
+@pytest.mark.slow
+def test_observed_information_agrees_with_the_bootstrap() -> None:  # T19
+    from dataclasses import replace
+
+    spec = ModelSpec(K=2, N=3, F=2)
+    panel, fit = warm_fit(spec, 2000, 156)
+    inf = replace(load_config("configs/default.toml").inference, n_boot=200)
+    result = bootstrap.bootstrap(fit, panel, DEFAULT_EST, inf)
+    assert result.n_requested == 200 and result.n_excluded <= 10
+    reps = np.array([np.asarray(p.B[:, 1:, :]).reshape(-1) for p in result.replicates])
+    se_boot = reps.std(axis=0, ddof=1)
+    info = information.observed_information(fit, panel, None)
+    params = information.params_of(fit)
+    _, se_obs, _ = information.delta_method(lambda e: params(e).B[:, 1:, :].reshape(-1), info)
+    ratio = np.asarray(se_obs) / se_boot
+    print(f"T19: median se_obs / se_boot {np.median(ratio):.3f}, relabelled {result.n_relabelled}")
+    assert 0.85 <= np.median(ratio) <= 1.15

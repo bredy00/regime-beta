@@ -197,6 +197,21 @@ def em_step_batch(
     return jax.vmap(one, in_axes=(0, None, None, None, None))(params, F, Y, mask, sigma0)
 
 
+@partial(jax.jit, static_argnames=("spec", "update_nu"))
+def em_step_data_batch(
+    params: Params,
+    F: jax.Array,
+    Y: jax.Array,
+    mask: jax.Array,
+    sigma0: PooledScale | None,
+    spec: ModelSpec,
+    update_nu: bool = True,
+) -> tuple[Params, jax.Array]:
+    """em_step for a batch of parameter sets, each with its own data (bootstrap replicates)."""
+    one = partial(em_step.__wrapped__, spec=spec, update_nu=update_nu)
+    return jax.vmap(one, in_axes=(0, 0, 0, None, None))(params, F, Y, mask, sigma0)
+
+
 VOL_WINDOW = 21  # trading days of the rolling volatility behind the start candidates
 XI_FLOOR = 1e-6  # added to every transition of a start path: EM cannot leave an exact zero
 DESCENT_TOL = 1e-9  # a relative drop of the objective larger than this aborts EM (SPEC 6.4)
@@ -341,7 +356,7 @@ def run_batch(
     """EM for a batch of runs until |O_new - O_old| < tol |O_old| or max_iter updates (SPEC
     6.4). A finished run is frozen; a run whose objective stops being finite is frozen with a
     NaN objective and is degenerate. A drop larger than 1e-9 in relative terms raises
-    EMDescentError."""
+    EMDescentError. F and Y with a leading run axis give every run its own data."""
     runs = params.A.shape[0]
     active = np.ones(runs, dtype=bool)
     failed = np.zeros(runs, dtype=bool)
@@ -349,7 +364,8 @@ def run_batch(
     iterations = np.zeros(runs, dtype=np.int64)
     prev = np.full(runs, np.nan)
     for step in range(max_iter + 1):
-        new, obj = em_step_batch(params, F, Y, mask, sigma0, spec=spec)
+        step_fn = em_step_batch if F.ndim == 2 else em_step_data_batch
+        new, obj = step_fn(params, F, Y, mask, sigma0, spec=spec)
         obj = np.asarray(obj)
         broken = active & ~np.isfinite(obj)
         failed |= broken

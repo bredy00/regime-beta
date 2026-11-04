@@ -125,7 +125,7 @@ Files: `inference/information.py`, `inference/robust.py`, `inference/bootstrap.p
 
 - [x] **I1** `observed_information`, `delta_method` and `conditional_se` (SPEC 7.1, 7.3, 7.6).
 - [x] **I2** `robust.scores` by `jax.jacfwd` of `predictive_logdens`, `influence`, and `robust_se` by EWC (SPEC 7.2). Tests T33, T44 and T34 (slow).
-- [ ] **I3** `bootstrap`, `align_posterior`, `align_parameters`, `decide` with the exclusion bound, `decide_one_sided`, `classify` and `diagnostics` (SPEC 7.4, 7.5, 7.7, 7.8). Tests T19 (slow), T20, T36, T42 and the p-value parts of T47.
+- [x] **I3** `bootstrap`, `align_posterior`, `align_parameters`, `decide` with the exclusion bound, `decide_one_sided`, `classify` and `diagnostics` (SPEC 7.4, 7.5, 7.7, 7.8). Tests T19 (slow), T20, T36, T42 and the p-value parts of T47.
 - [ ] **I4** `answer_spread`, `selection_table`, `select` (eligible = certified, non-degenerate, reliable, answer-stable), `analysis_model` (`M_A` and `M_A_train` with `min_regimes` and the RQ1 gate), `exploratory_fallback` and `evidence_label` (SPEC 6.3, 8.1, 8.5, 8.11). Tests T38, T45, T49 and T31 (slow).
 - [ ] **I5** `artifacts`:
   - writers with `schema_version = 7`, 17-digit floats and LF endings;
