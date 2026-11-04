@@ -100,3 +100,22 @@ def test_contract_keys_of_paths() -> None:
     assert artifacts.contract_key(Path("results/default/inputs/fit.json")) == "inputs/{step}.json"
     assert artifacts.contract_key(Path("results/default/oos/tests.csv")) == "oos/tests.csv"
     assert artifacts.contract_key(Path("results/default/selection.csv")) == "selection.csv"
+
+
+def test_checksums_cover_every_artifact_but_timings(tmp_path: Path) -> None:  # T37
+    out = tmp_path / "results"
+    artifacts.write_text(out / "tables.md", "| a |\n")
+    artifacts.write_json(out / "k3_shared" / "bootstrap.json", {"n": 1})
+    artifacts.write_json(out / "timings.json", {"steps": {}})
+    first = artifacts.write_checksums(out).read_text(encoding="ascii")
+    assert [line.split("  ")[1] for line in first.splitlines()] == [
+        "k3_shared/bootstrap.json",
+        "tables.md",
+    ]
+    assert artifacts.verify_checksums(out) == []
+    artifacts.write_json(out / "timings.json", {"steps": {"fit": 1}})  # times may change
+    assert artifacts.verify_checksums(out) == []
+    assert artifacts.write_checksums(out).read_text(encoding="ascii") == first
+    artifacts.write_text(out / "tables.md", "| b |\n")
+    artifacts.write_text(out / "extra.md", "new\n")
+    assert artifacts.verify_checksums(out) == ["extra.md", "tables.md"]

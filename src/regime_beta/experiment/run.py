@@ -234,4 +234,4 @@ def evaluate(cfg: Config) -> Path:
 def verify(cfg: Config) -> list[str]:
     """Recompute every checksum of results/<experiment>/ and return the paths that differ.
     PLAN R4."""
-    raise NotImplementedError("experiment.run.verify (PLAN R4)")
+    return artifacts.verify_checksums(cfg.results_dir)

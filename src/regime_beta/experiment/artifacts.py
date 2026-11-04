@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import platform
@@ -244,9 +245,35 @@ def record_timing(cfg: Config, step: str, seconds: float) -> None:
 
 def write_checksums(results_dir: Path) -> Path:
     """SHA-256 of every artifact except TIMINGS and CHECKSUMS itself, sorted by path. PLAN R4."""
-    raise NotImplementedError("experiment.artifacts.write_checksums (PLAN R4)")
+    results_dir = Path(results_dir)
+    lines = [f"{digest}  {rel}" for rel, digest in sorted(_digests(results_dir).items())]
+    path = results_dir / CHECKSUMS
+    path.write_text("\n".join(lines) + "\n", encoding="ascii", newline="\n")
+    return path
+
+
+def _digests(results_dir: Path) -> dict[str, str]:
+    """SHA-256 of every file under results_dir except TIMINGS and CHECKSUMS, by POSIX path."""
+    out = {}
+    for path in results_dir.rglob("*"):
+        rel = path.relative_to(results_dir).as_posix()
+        if path.is_file() and rel not in (TIMINGS, CHECKSUMS):
+            out[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return out
 
 
 def verify_checksums(results_dir: Path) -> list[str]:
-    """Paths whose current SHA-256 differs from CHECKSUMS (empty list: all match). PLAN R4, T37."""
-    raise NotImplementedError("experiment.artifacts.verify_checksums (PLAN R4)")
+    """Paths whose current SHA-256 differs from CHECKSUMS (empty list: all match). PLAN R4, T37.
+
+    A file missing on either side counts as changed."""
+    results_dir = Path(results_dir)
+    path = results_dir / CHECKSUMS
+    if not path.exists():
+        raise FileNotFoundError(f"no {path}: run `regime-beta all` first")
+    recorded = {}
+    for line in path.read_text(encoding="ascii").splitlines():
+        digest, rel = line.split("  ", 1)
+        recorded[rel] = digest
+    current = _digests(results_dir)
+    every = set(recorded) | set(current)
+    return sorted(rel for rel in every if recorded.get(rel) != current.get(rel))
