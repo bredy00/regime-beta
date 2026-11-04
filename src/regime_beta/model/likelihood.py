@@ -11,8 +11,18 @@ from __future__ import annotations
 from typing import NamedTuple
 
 import jax
+import jax.numpy as jnp
+from jax.scipy.linalg import solve_triangular
 
+from regime_beta.core import hmm
 from regime_beta.core.hmm import Posterior
+from regime_beta.core.linalg import cholesky, logdet_from_chol
+from regime_beta.core.student_t import (
+    logpdf_gauss,
+    logpdf_t,
+    logpdf_t_conditional,
+    t_weights,
+)
 from regime_beta.model.params import Params
 from regime_beta.model.spec import ModelSpec
 
@@ -38,9 +48,53 @@ class PooledScale(NamedTuple):
     sigma_e: jax.Array  # (N, N)
 
 
+def design(F: jax.Array) -> jax.Array:
+    """x_t = (1, f_t): the regressors of the asset block, shape (T, F + 1)."""
+    return jnp.concatenate([jnp.ones((F.shape[0], 1), dtype=F.dtype), F], axis=1)
+
+
 def emission_logdens(params: Params, F: jax.Array, Y: jax.Array, spec: ModelSpec) -> Emissions:
     """Both blocks for every regime and day, for either scale link. PLAN M3."""
-    raise NotImplementedError("model.likelihood.emission_logdens (PLAN M3)")
+    k, n_f, n_y = spec.K, spec.F, spec.N
+    days = F.shape[0]
+    E_e = Y[None] - jnp.einsum("tr,krn->ktn", design(F), params.B)
+    L_e = cholesky(params.sigma_e)
+    ones = jnp.ones((k, days), dtype=F.dtype)
+    if spec.factor_block:
+        E_f = F[None] - params.mu[:, None, :]
+        L_f = cholesky(params.sigma_f)
+        if spec.tails == "gaussian":
+            a, d_f = jax.vmap(logpdf_gauss)(E_f, L_f)
+            u_f = ones
+        else:
+            nu_f = params.nu_f if spec.scale_link == "independent" else params.nu_e
+            a, d_f = jax.vmap(logpdf_t)(E_f, L_f, nu_f)
+            u_f = t_weights(d_f, nu_f[:, None], n_f)
+    else:
+        a, d_f, u_f = jnp.zeros((k, days), dtype=F.dtype), jnp.zeros((k, days), F.dtype), ones
+    if spec.tails == "gaussian":
+        c, d_e = jax.vmap(logpdf_gauss)(E_e, L_e)
+        u_e = ones
+    elif spec.scale_link == "independent":
+        c, d_e = jax.vmap(logpdf_t)(E_e, L_e, params.nu_e)
+        u_e = t_weights(d_e, params.nu_e[:, None], n_y)
+    else:
+        conditional = jax.vmap(logpdf_t_conditional, in_axes=(0, 0, 0, 0, None))
+        c, d_e = conditional(E_e, L_e, params.nu_e, d_f, n_f)
+        u_e = t_weights(d_f + d_e, params.nu_e[:, None], n_f + n_y)
+        u_f = u_e
+    return Emissions(a=a.T, c=c.T, u_f=u_f.T, u_e=u_e.T, delta_f=d_f.T, delta_e=d_e.T)
+
+
+def masked_data(
+    F: jax.Array, Y: jax.Array, mask: jax.Array | None
+) -> tuple[jax.Array, jax.Array, jax.Array | None]:
+    """Replace masked rows of F and Y by zeros before any arithmetic (SPEC 6.4): with where,
+    never by multiplication, because 0 times inf is NaN."""
+    if mask is None:
+        return F, Y, None
+    keep = mask > 0
+    return jnp.where(keep[:, None], F, 0.0), jnp.where(keep[:, None], Y, 0.0), keep
 
 
 def posterior(
@@ -48,7 +102,14 @@ def posterior(
 ) -> Posterior:
     """Uniform pi, then core.hmm.posterior on the two blocks. mask (T,) of 0/1 marks the days
     of the sample; masked days get zero emission log-density (SPEC 6.4). PLAN M3."""
-    raise NotImplementedError("model.likelihood.posterior (PLAN M3)")
+    F, Y, keep = masked_data(F, Y, mask)
+    em = emission_logdens(params, F, Y, spec)
+    a, c = em.a, em.c
+    if keep is not None:
+        a = jnp.where(keep[:, None], a, 0.0)
+        c = jnp.where(keep[:, None], c, 0.0)
+    pi = jnp.full(spec.K, 1.0 / spec.K, dtype=F.dtype)
+    return hmm.posterior(pi, params.A, a, c, keep)
 
 
 def predictive_logdens(
@@ -56,12 +117,41 @@ def predictive_logdens(
 ) -> Predictive:
     """Per-day joint and conditional predictive log-densities (zero on masked days); their
     sums over days are the log-likelihoods. Differentiable in params. PLAN M3, T3, T14, T28."""
-    raise NotImplementedError("model.likelihood.predictive_logdens (PLAN M3)")
+    post = posterior(params, F, Y, spec, mask)
+    return Predictive(joint=post.joint_score, conditional=post.cond_score)
+
+
+def _block_penalty(
+    sigma: jax.Array, sigma0: jax.Array | None, ridge: float, prior_days: float
+) -> jax.Array:
+    """lambda/2 tr(S^-1) + m/2 (log|S| + tr(S0 S^-1)) summed over regimes, by triangular
+    solves: tr(S^-1) = ||L^-1||_F^2 and tr(S0 S^-1) = ||L^-1 L0||_F^2."""
+    low = cholesky(sigma)
+    eye = jnp.eye(sigma.shape[-1], dtype=sigma.dtype)
+    inv_low = jax.vmap(lambda lk: solve_triangular(lk, eye, lower=True))(low)
+    total = 0.5 * ridge * jnp.sum(inv_low**2)
+    if prior_days > 0:
+        low0 = cholesky(sigma0)
+        scaled = jax.vmap(lambda lk: solve_triangular(lk, low0, lower=True))(low)
+        total = total + 0.5 * prior_days * jnp.sum(
+            logdet_from_chol(low) + jnp.sum(scaled**2, axis=(1, 2))
+        )
+    return total
 
 
 def penalty(params: Params, spec: ModelSpec, sigma0: PooledScale | None) -> jax.Array:
     """Ridge and shrinkage-prior terms of SPEC 4.4 (sigma0 unused when m = 0). PLAN M3."""
-    raise NotImplementedError("model.likelihood.penalty (PLAN M3)")
+    prior_days = spec.cov_prior_days if spec.K > 1 else 0.0
+    if prior_days > 0 and sigma0 is None:
+        raise ValueError("cov_prior_days > 0 needs the pooled K = 1 scales (sigma0)")
+    total = _block_penalty(
+        params.sigma_e, sigma0.sigma_e if sigma0 else None, spec.ridge, prior_days
+    )
+    if spec.factor_block:
+        total = total + _block_penalty(
+            params.sigma_f, sigma0.sigma_f if sigma0 else None, spec.ridge, prior_days
+        )
+    return total
 
 
 def objective(
@@ -73,4 +163,4 @@ def objective(
     mask: jax.Array | None = None,
 ) -> jax.Array:
     """Penalised objective O(theta) of SPEC 4.4 over the masked sample. PLAN M3, test T17."""
-    raise NotImplementedError("model.likelihood.objective (PLAN M3)")
+    return posterior(params, F, Y, spec, mask).loglik - penalty(params, spec, sigma0)

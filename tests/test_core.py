@@ -372,3 +372,17 @@ def test_rejection_happens_at_p_equal_to_alpha() -> None:  # T24
     assert np.allclose(adj, [0.05, 0.05]) and rej.all()
     adj, rej = stats_mod.benjamini_hochberg(np.array([0.05, 0.05]), 0.05)
     assert np.allclose(adj, [0.05, 0.05]) and rej.all()
+
+
+def test_a_day_mask_zeroes_scores_and_trims_the_entropy() -> None:
+    pi, trans, a, c = hmm_case(28, n_days=5)
+    pad = np.zeros((3, 3))
+    keep = jnp.asarray(np.arange(8) < 5)
+    padded = hmm.posterior(
+        *(jnp.asarray(x) for x in (pi, trans, np.vstack([a, pad]), np.vstack([c, pad]))), keep
+    )
+    full = run_posterior(pi, trans, a, c)
+    assert np.array_equal(np.asarray(padded.joint_score)[5:], np.zeros(3))
+    assert np.array_equal(np.asarray(padded.cond_score)[5:], np.zeros(3))
+    assert float(padded.loglik) == pytest.approx(float(full.loglik), rel=1e-14)
+    assert float(padded.entropy) == pytest.approx(float(full.entropy), abs=1e-12)

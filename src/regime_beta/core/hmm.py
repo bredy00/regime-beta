@@ -23,13 +23,17 @@ class Posterior(NamedTuple):
     entropy: jax.Array  # scalar entropy of P(S_1:T | I_T)
 
 
-def posterior(pi: jax.Array, A: jax.Array, a: jax.Array, c: jax.Array) -> Posterior:
+def posterior(
+    pi: jax.Array, A: jax.Array, a: jax.Array, c: jax.Array, keep: jax.Array | None = None
+) -> Posterior:
     """Run the scaled recursion on log b = a + c (factor and asset block log-densities) with
     uniform pi. a is all zeros when the factor block is off; c is the asset block given f
     (the conditional t under a shared scale). PLAN C3, tests T1 to T3, T14, T15.
 
     Days with zero emission log-density (masked days, SPEC 6.4) leave log L, gamma and xi of
-    the other days unchanged when they form a suffix.
+    the other days unchanged when they form a suffix. keep (T,) bool marks the sample's days:
+    the scores of the other days are then exactly zero, log L sums the sample's days only, and
+    the entropy counts only the transitions into sample days, the path of the sample.
     """
     log_b = a + c
     m = jnp.max(log_b, axis=1)
@@ -62,9 +66,12 @@ def posterior(pi: jax.Array, A: jax.Array, a: jax.Array, c: jax.Array) -> Poster
     xi = alpha[:-1, :, None] * A[None] * (bt[1:] * beta[1:])[:, None, :] / scale[1:, None, None]
     joint = jnp.log(scale) + m
     cond = joint - logsumexp(jnp.log(pred) + a, axis=1)
-    entropy = -jnp.sum(xlogy(gamma[0], gamma[0])) - jnp.sum(
-        xlogy(xi, xi) - xlogy(xi, gamma[:-1, :, None])
-    )
+    pair_terms = xlogy(xi, xi) - xlogy(xi, gamma[:-1, :, None])
+    if keep is not None:
+        joint = jnp.where(keep, joint, 0.0)
+        cond = jnp.where(keep, cond, 0.0)
+        pair_terms = jnp.where(keep[1:, None, None], pair_terms, 0.0)
+    entropy = -jnp.sum(xlogy(gamma[0], gamma[0])) - jnp.sum(pair_terms)
     return Posterior(
         loglik=jnp.sum(joint),
         gamma=gamma,

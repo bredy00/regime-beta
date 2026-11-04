@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import json
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from helpers import CONFIGURATIONS, PARAMETER_TABLE, random_params
+from helpers import CONFIGURATIONS, PARAMETER_TABLE, draws, random_params, spd
 
 from regime_beta.config import load_config
+from regime_beta.model import likelihood
 from regime_beta.model import params as params_mod
 from regime_beta.model.spec import ModelSpec
 
@@ -203,3 +205,88 @@ def test_json_round_trip_is_exact() -> None:
     for field in params._fields:
         assert np.array_equal(np.asarray(getattr(params, field)), np.asarray(getattr(back, field)))
     assert obj["model"] == "k2_shared"
+
+
+# --- M3: likelihood (T17) ---------------------------------------------------------------
+
+
+def toy_data(spec: ModelSpec, days: int, seed: int) -> tuple[jnp.ndarray, jnp.ndarray]:
+    f = draws(seed, (days, spec.F), 1)
+    b = draws(seed, (spec.F + 1, spec.N), 2) * 0.5
+    y = np.hstack([np.ones((days, 1)), f]) @ b + 0.7 * draws(seed, (days, spec.N), 3)
+    return jnp.asarray(f), jnp.asarray(y)
+
+
+@pytest.mark.parametrize("name", list(CONFIGURATIONS))
+def test_scores_sum_to_the_loglik_and_vanish_on_masked_days(name: str) -> None:
+    spec = ModelSpec(K=2, N=3, F=2, **CONFIGURATIONS[name])  # type: ignore[arg-type]
+    params = random_params(spec, seed=51)
+    f, y = toy_data(spec, 60, 51)
+    pred = likelihood.predictive_logdens(params, f, y, spec)
+    post = likelihood.posterior(params, f, y, spec)
+    assert float(jnp.sum(pred.joint)) == pytest.approx(float(post.loglik), rel=1e-13)
+    if not spec.factor_block:
+        assert np.allclose(np.asarray(pred.joint), np.asarray(pred.conditional))
+    mask = jnp.asarray(np.arange(60) < 45, dtype=jnp.float64)
+    poisoned_f = f.at[50].set(jnp.inf)
+    poisoned_y = y.at[55].set(jnp.nan)
+    masked = likelihood.predictive_logdens(params, poisoned_f, poisoned_y, spec, mask)
+    assert np.isfinite(np.asarray(masked.joint)).all()
+    assert np.array_equal(np.asarray(masked.joint)[45:], np.zeros(15))
+    head = likelihood.predictive_logdens(params, f[:45], y[:45], spec)
+    assert np.allclose(np.asarray(masked.joint)[:45], np.asarray(head.joint), rtol=1e-12)
+
+
+def test_penalty_matches_the_formula() -> None:
+    spec = ModelSpec(K=2, N=3, F=2, cov_prior_days=10.0)
+    params = random_params(spec, seed=52)
+    sigma0 = likelihood.PooledScale(
+        sigma_f=jnp.asarray(spd(52, 2)), sigma_e=jnp.asarray(spd(53, 3))
+    )
+    expected = 0.0
+    for blocks, s0 in ((params.sigma_f, sigma0.sigma_f), (params.sigma_e, sigma0.sigma_e)):
+        for s in np.asarray(blocks):
+            inv = np.linalg.inv(s)
+            expected += 0.5 * spec.ridge * np.trace(inv)
+            expected += 0.5 * 10.0 * (np.linalg.slogdet(s)[1] + np.trace(np.asarray(s0) @ inv))
+    assert float(likelihood.penalty(params, spec, sigma0)) == pytest.approx(expected, rel=1e-12)
+    single = ModelSpec(K=1, N=3, F=2, cov_prior_days=10.0)  # m is always 0 at K = 1
+    p1 = random_params(single, seed=52)
+    ridge_only = sum(
+        0.5 * single.ridge * np.trace(np.linalg.inv(s))
+        for s in (*np.asarray(p1.sigma_f), *np.asarray(p1.sigma_e))
+    )
+    assert float(likelihood.penalty(p1, single, None)) == pytest.approx(ridge_only, rel=1e-12)
+    with pytest.raises(ValueError, match="sigma0"):
+        likelihood.penalty(params, spec, None)
+
+
+@pytest.mark.parametrize("link", ["independent", "shared"])
+def test_objective_gradient_matches_richardson_differences(link: str) -> None:  # T17
+    spec = ModelSpec(K=2, N=3, F=2, scale_link=link, cov_prior_days=5.0)
+    params = random_params(spec, seed=53)
+    f, y = toy_data(spec, 150, 53)
+    mask = jnp.asarray(np.arange(150) < 130, dtype=jnp.float64)
+    sigma0 = likelihood.PooledScale(
+        sigma_f=jnp.asarray(spd(54, 2)), sigma_e=jnp.asarray(spd(55, 3))
+    )
+
+    def objective(eta: jnp.ndarray) -> jnp.ndarray:
+        return likelihood.objective(
+            params_mod.from_unconstrained(eta, spec), f, y, spec, sigma0, mask
+        )
+
+    value = jax.jit(objective)
+    eta0 = params_mod.to_unconstrained(params, spec)
+    grad = np.asarray(jax.jit(jax.grad(objective))(eta0))
+    directions = draws(56, (20, eta0.shape[0]))
+    h = 1e-3
+    for v in directions:
+        v = jnp.asarray(v / np.linalg.norm(v))
+        exact = float(grad @ np.asarray(v))
+
+        def central(step: float, v: jnp.ndarray = v) -> float:
+            return (float(value(eta0 + step * v)) - float(value(eta0 - step * v))) / (2 * step)
+
+        richardson = (4 * central(h / 2) - central(h)) / 3
+        assert abs(exact - richardson) <= 1e-7 * abs(exact)
