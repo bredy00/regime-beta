@@ -13,6 +13,7 @@ from scipy import stats
 from scipy.special import logsumexp
 
 from regime_beta.core import hmm, linalg, student_t
+from regime_beta.core import stats as stats_mod
 from regime_beta.core.keys import TEST, key_for
 
 
@@ -300,3 +301,74 @@ def test_hmm_jit_compiles() -> None:
     pi, trans, a, c = hmm_case(27)
     jax.jit(hmm.posterior)(*(jnp.asarray(x) for x in (pi, trans, a, c)))
     jax.jit(hmm.viterbi)(jnp.asarray(pi), jnp.asarray(trans), jnp.asarray(a + c))
+
+
+# --- C4: test statistics (T23, T24) --------------------------------------------------------------
+
+
+def test_rule_of_thumb_lags_and_terms() -> None:
+    assert stats_mod.ewc_terms(415) == 22 and stats_mod.ewc_terms(2000) == 63  # SPEC 7.2, 8.5
+    assert stats_mod.nw_lag(400) == 5 and stats_mod.nw_lag(100) == 4
+
+
+def test_long_run_variances_match_hand_computed_values() -> None:  # T23
+    assert stats_mod.newey_west_lrv(np.array([1.0, -1.0, 1.0, -1.0]), 1) == pytest.approx(0.25)
+    assert stats_mod.newey_west_lrv(np.array([1.0, -1.0, 1.0, -1.0]), 0) == pytest.approx(1.0)
+    assert stats_mod.ewc_lrv(np.array([1.0, 3.0]), 1) == pytest.approx(2.0)
+    d = draws(30, (50,))
+    x = d - d.mean()
+    lam = [
+        np.sqrt(2 / 50) * sum(x[t] * np.cos(np.pi * j * (t + 0.5) / 50) for t in range(50))
+        for j in range(1, 7)
+    ]
+    assert stats_mod.ewc_lrv(d, 6) == pytest.approx(np.mean(np.square(lam)), rel=1e-12)
+
+
+def test_stationary_bootstrap_indices() -> None:  # T23
+    n, mean_block, reps = 415, 8, 2000
+    idx = stats_mod.stationary_bootstrap_indices(key_for(31, TEST, 1), n, reps, mean_block)
+    assert idx.shape == (reps, n) and idx.min() >= 0 and idx.max() < n
+    breaks = idx[:, 1:] != (idx[:, :-1] + 1) % n
+    expected = (1 / mean_block) * (1 - 1 / n)  # a new block may restart where the old one goes on
+    assert abs(breaks.mean() - expected) < 5 * np.sqrt(expected * (1 - expected) / breaks.size)
+    lengths = breaks.size / max(breaks.sum(), 1)
+    assert abs(lengths - mean_block) < 0.2
+
+
+def test_equal_score_test_is_assembled_from_its_parts() -> None:  # T23
+    a, b = draws(32, (415,), 1) + 0.15, draws(32, (415,), 2)
+    test = stats_mod.equal_score_test(a, b, key_for(32, TEST, 3), "auto", 999, "auto", 5)
+    d = a - b
+    terms = stats_mod.ewc_terms(415)
+    t_ewc = d.mean() / np.sqrt(stats_mod.ewc_lrv(d, terms) / 415)
+    assert test.n == 415 and test.ewc_terms == 22 and test.nw_lag == stats_mod.nw_lag(415)
+    assert test.mean_diff == pytest.approx(d.mean()) and test.ewc_t == pytest.approx(t_ewc)
+    assert test.p_ewc == pytest.approx(2 * stats.t.sf(abs(t_ewc), df=terms))
+    assert test.p_decision == max(test.p_ewc, test.p_sb)
+    assert 1 / 1000 <= test.p_sb <= 1
+    top = np.argsort(-np.abs(d))[:5]
+    assert test.influence_share == pytest.approx(d[top].sum() / d.sum())
+    nw = d.mean() / np.sqrt(stats_mod.newey_west_lrv(d, test.nw_lag) / 415)
+    assert test.nw_t == pytest.approx(nw) and test.p_nw == pytest.approx(2 * stats.norm.sf(abs(nw)))
+
+
+BH_1995 = np.array(
+    [0.0001, 0.0004, 0.0019, 0.0095, 0.0201, 0.0278, 0.0298, 0.0344, 0.0459, 0.3240, 0.4262,
+     0.5719, 0.6528, 0.7590, 1.0000]
+)  # fmt: skip
+
+
+def test_holm_and_benjamini_hochberg_worked_examples() -> None:  # T24
+    _, bh = stats_mod.benjamini_hochberg(BH_1995, 0.05)
+    assert bh.sum() == 4 and bh[:4].all()  # Benjamini and Hochberg (1995): four rejections
+    _, holm = stats_mod.holm(BH_1995, 0.05)
+    assert holm.sum() == 3 and holm[:3].all()  # Holm stops at 0.0095 > 0.05 / 12
+    adj, rej = stats_mod.holm(np.array([0.01, 0.04, 0.03, 0.005]), 0.05)
+    assert np.allclose(adj, [0.03, 0.06, 0.06, 0.02]) and rej.tolist() == [True, False, False, True]
+
+
+def test_rejection_happens_at_p_equal_to_alpha() -> None:  # T24
+    adj, rej = stats_mod.holm(np.array([0.025, 0.05]), 0.05)
+    assert np.allclose(adj, [0.05, 0.05]) and rej.all()
+    adj, rej = stats_mod.benjamini_hochberg(np.array([0.05, 0.05]), 0.05)
+    assert np.allclose(adj, [0.05, 0.05]) and rej.all()
