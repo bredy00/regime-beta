@@ -106,7 +106,7 @@ Files: `inference/em.py`, `inference/refine.py`, `tests/test_inference.py`, `tes
   - the competitive optima (within `competitive_window` of the best) kept with their parameters for the answer-stability check of SPEC 6.3.
 
   Add the EM loop that aborts on a drop of the objective (SPEC 6.4).
-- [ ] **E3** `refine`, then test T18 and T32:
+- [x] **E3** `refine`, then test T18 and T32:
   - `apply_boundary_rules` (SPEC 6.5);
   - `polish` (SPEC 6.6);
   - `fix_flat_directions` and `newton_refine` (SPEC 6.7);

@@ -16,9 +16,10 @@ from scipy import optimize
 from regime_beta.config import load_config
 from regime_beta.core.arrays import PanelArrays
 from regime_beta.core.keys import INIT, TEST, key_for
-from regime_beta.inference import em
+from regime_beta.inference import em, refine
 from regime_beta.model import simulate
 from regime_beta.model.likelihood import PooledScale
+from regime_beta.model.params import coordinate_names
 from regime_beta.model.spec import ModelSpec
 
 DEFAULT_EST = load_config("configs/default.toml").estimation
@@ -258,3 +259,85 @@ def test_optima_are_ranked_after_dropping_degenerate_runs() -> None:
     assert ranking.competitive.tolist() == [3, 4]
     none = em.rank_optima(obj[:3], np.ones(3, bool), DEFAULT_EST)
     assert none.best_hits == 0 and none.order.size == 0 and none.competitive.size == 0
+
+
+# --- E3: boundary rules, polish, Newton, certificate (T18, T32) and degeneracy --------------
+
+
+def em_fit(spec: ModelSpec, f: jnp.ndarray, y: jnp.ndarray, start: object) -> em.FitResult:
+    return em.run_em(start, panel_of(f, y), spec, DEFAULT_EST, None, DEFAULT_EST.em_max_iter)
+
+
+def refined(fit: em.FitResult, panel: PanelArrays) -> tuple[em.FitResult, em.FitResult]:
+    fit = replace(fit, free=refine.apply_boundary_rules(fit, DEFAULT_EST))
+    polished = refine.polish(fit, panel, DEFAULT_EST, None)
+    free = refine.fix_flat_directions(polished, panel, DEFAULT_EST, None)
+    return polished, refine.newton_refine(replace(polished, free=free), panel, DEFAULT_EST, None)
+
+
+def fixed_names(fit: em.FitResult) -> dict[str, str]:
+    names = coordinate_names(fit.spec)
+    return {names[i]: reason for i, reason in fit.free.reasons.items()}
+
+
+@pytest.mark.parametrize("link", ["independent", "shared"])
+def test_polish_and_newton_certify_a_fit(link: str) -> None:  # T18
+    spec = ModelSpec(K=2, N=3, F=2, scale_link=link)
+    truth = random_params(spec, seed=110)
+    f, y, _ = simulate.simulate(truth, spec, 1000, key_for(110, TEST, 1))
+    fit = em_fit(spec, f, y, truth)
+    polished, final = refined(fit, panel_of(f, y))
+    assert polished.objective >= fit.objective - 1e-9 * abs(fit.objective)
+    assert final.objective >= polished.objective - 1e-12 * abs(polished.objective)
+    cert = refine.certify(final, panel_of(f, y), DEFAULT_EST, None)
+    assert cert.certified, cert.reason
+    assert cert.newton_steps <= 3 and cert.grad_max_abs <= 1e-9
+
+
+def test_an_unvisited_transition_is_fixed_and_the_fit_certified() -> None:  # T32
+    spec = ModelSpec(K=3, N=3, F=2)
+    chain = jnp.array([[0.98, 0.02, 0.0], [0.01, 0.98, 0.01], [0.0, 0.02, 0.98]])
+    truth = random_params(spec, seed=114)._replace(A=chain)
+    f, y, _ = simulate.simulate(truth, spec, 1500, key_for(114, TEST, 1))
+    start = truth._replace(A=jnp.full((3, 3), 0.01) + 0.97 * jnp.eye(3))
+    _, final = refined(em_fit(spec, f, y, start), panel_of(f, y))
+    fixed = fixed_names(final)
+    assert fixed.get("logit A[0,2]") == "transition count"
+    assert fixed.get("logit A[2,0]") == "transition count"
+    cert = refine.certify(final, panel_of(f, y), DEFAULT_EST, None)
+    assert cert.certified, cert.reason
+
+
+def test_a_nu_driven_to_a_bound_is_fixed() -> None:  # T32
+    spec = ModelSpec(K=1, N=3, F=2)
+    f = 4.0 * (np.asarray(uniforms(115, (800, 2), 1)) - 0.5)  # lighter tails than any t
+    noise = 2.0 * (np.asarray(uniforms(115, (800, 3), 2)) - 0.5)
+    y = jnp.asarray(f @ np.array([[1.0, 0.5, 0.8], [0.2, -0.3, 0.4]]) + noise)
+    f = jnp.asarray(f)
+    _, final = refined(em_fit(spec, f, y, random_params(spec, seed=115)), panel_of(f, y))
+    fixed = fixed_names(final)
+    assert fixed.get("logit nu_f[0]") in ("nu bound", "flat direction")
+    assert fixed.get("logit nu_e[0]") in ("nu bound", "flat direction")
+    cert = refine.certify(final, panel_of(f, y), DEFAULT_EST, None)
+    assert cert.certified, cert.reason
+
+
+def test_degenerate_fits_are_recognised() -> None:  # SPEC 6.9
+    spec = ModelSpec(K=2, N=3, F=2)
+    f, y, _ = simulated(spec, 300, 116)
+    params = random_params(spec, seed=116)
+    fit = em.fit_result(params, f, y, jnp.ones(300), spec, None, {"n_days": 300})
+
+    def with_gamma(fit: em.FitResult, regime_1: np.ndarray) -> em.FitResult:
+        gamma = np.stack([~regime_1, regime_1], axis=1).astype(float)
+        return replace(fit, posterior=fit.posterior._replace(gamma=jnp.asarray(gamma)))
+
+    days = np.arange(300)
+    clean = with_gamma(fit, days >= 150)
+    assert refine.degeneracy(clean, DEFAULT_EST) == ""
+    assert "occupancy" in refine.degeneracy(with_gamma(fit, days >= 280), DEFAULT_EST)
+    late = with_gamma(replace(fit, diagnostics={"n_days": 200}), days >= 180)
+    assert "occupancy" in refine.degeneracy(late, DEFAULT_EST)  # only sample days count
+    flat = params._replace(sigma_e=params.sigma_e.at[1].set(jnp.diag(jnp.array([1.0, 1.0, 1e-12]))))
+    assert "condition" in refine.degeneracy(replace(clean, params=flat), DEFAULT_EST)
+    assert "objective" in refine.degeneracy(replace(clean, objective=float("nan")), DEFAULT_EST)
