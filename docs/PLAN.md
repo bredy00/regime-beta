@@ -192,3 +192,13 @@ Done when: every item of SPEC 13 holds.
 - [ ] **X2** JAX persistent compilation cache, so that repeated runs skip the compilation the day masks already limit to once per (K, link) and run (about 18 s at K = 3 and 49 s at K = 4 in the prototype).
 - [ ] **X3** Stage 2 preview: NUTS on η for K = 2 with weak priors, checking that posterior means sit near the certified optimum.
 - [ ] **X4** If a composition break is large (SPEC 8.9), a variant with deterministic post-event shifts in the affected sectors' loadings, reported next to the main results.
+
+---
+
+## Exploratory extensions (owner request of 2026-11-16; not pre-registered)
+
+These measure how well the locked methods are calibrated. They change no setting of SPEC sections 1 to 8 or of a locked config, feed no pre-registered decision, and write to `results/<experiment>_extensions/`, beside the pre-registered results. Making any of them part of the analysis needs an amendment (SPEC 9.9, 15).
+
+- [x] **N1** `regime_beta.extensions`: backtests (Kupiec, Christoffersen independence and conditional coverage, Engle-Manganelli DQ, Du-Escanciano ES violations, PIT uniformity, hedging backtest), network modulators by regime with delta-method errors, volatility propagators (A^h, spectral half-life, impulse responses, Mincer-Zarnowitz and QLIKE backtest), Wasserstein mean reversion (model curve and parametric-bootstrap check of the empirical series), TD methods (LSTD(lambda), online TD(lambda)) against the model's value weights.
+- [ ] **N2** Health fix: the resource guard (Hessian blocks sized from XLA's memory analysis against a fixed budget), memory, disk and gateway guards, and the health check of every procedure.
+- [ ] **N3** Integration: `regime-beta extend` and `regime-beta health`, contracts of the new artifacts, refusal of stale inputs, checksums of the extension directory, and a slow pipeline test on the smoke panel.

@@ -14,8 +14,10 @@ BOOTSTRAP = 2
 ROLLING = 3
 TEST = 4
 SOURCE = 5  # the factor-only HMM of the regime-source diagnostic (SPEC 8.9)
+EXTENSION = 6  # the exploratory extensions (not pre-registered; owner request 2026-11-16)
 PURPOSES = {
     INIT: "init", BOOTSTRAP: "bootstrap", ROLLING: "rolling", TEST: "test", SOURCE: "source",
+    EXTENSION: "extension",
 }  # fmt: skip
 _UINT32 = 2**32
 

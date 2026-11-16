@@ -19,7 +19,8 @@ ALLOWED: dict[str, set[str]] = {
     "model": {"config", "core"},
     "inference": {"config", "core", "model"},
     "evaluation": {"config", "core", "model", "inference"},
-    "experiment": {"config", "core", "data", "model", "inference", "evaluation"},
+    "extensions": {"config", "core", "model", "inference", "evaluation"},
+    "experiment": {"config", "core", "data", "model", "inference", "evaluation", "extensions"},
     "report": {"config", "core", "model", "evaluation", "experiment"},
     "cli": {"config", "experiment", "report", "prereg"},
 }
