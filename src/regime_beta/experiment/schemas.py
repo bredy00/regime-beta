@@ -61,6 +61,36 @@ CSV_COLUMNS: dict[str, dict[str, str]] = {
         "n_outside": "int", "p_kupiec": "float", "lb_lags": "int", "lb_stat": "float",
         "p_ljung_box_sq": "float",
     },
+    # exploratory extensions (results/<experiment>_extensions/, not pre-registered)
+    "backtests.csv": {
+        "forecaster": "str", "ticker": "str", "tail": "str", "level": "float", "n": "int",
+        "hits": "int", "rate": "float", "p_pof": "float", "p_ind": "float", "p_ks": "float",
+        "es_u": "float", "p_es": "float", "p_cc": "float", "p_dq": "float",
+        "necessary_ok": "bool", "joint_ok": "bool",
+    },
+    "hedge.csv": {
+        "forecaster": "str", "reference": "str", "ticker": "str", "n": "int", "mse": "float",
+        "mse_reference": "float", "mse_ratio": "float", "p_ewc": "float", "p_sb": "float",
+        "p_decision": "float",
+    },
+    "network.csv": {
+        "quantity": "str", "regime": "int", "ticker": "str", "estimate": "float",
+        "se_obs": "float", "se_rob": "float", "scale_flag": "bool",
+    },
+    "propagator.csv": {
+        "horizon": "int", "n": "int", "mz_intercept": "float", "mz_slope": "float",
+        "se_slope": "float", "p_mz": "float", "bench_slope": "float", "p_mz_bench": "float",
+        "qlike_model": "float", "qlike_bench": "float",
+    },
+    "td.csv": {
+        "sample": "str", "gamma": "float", "regime": "int", "w_model": "float",
+        "w_lstd0": "float", "w_lstd_lambda": "float", "se_lstd0": "float", "ratio": "float",
+        "p_value": "float",
+    },
+    "health.csv": {
+        "area": "str", "name": "str", "status": "str", "value": "str", "threshold": "str",
+        "seconds": "float",
+    },
 }  # fmt: skip
 
 JSON_KEYS: dict[str, tuple[str, ...]] = {
@@ -74,6 +104,9 @@ JSON_KEYS: dict[str, tuple[str, ...]] = {
         "ridge_influence", "bootstrap", "agreement", "regime_source", "optimum_sensitivity",
     ),
     "inputs/{step}.json": ("schema_version", "step", "data_id", "config_hash", "version"),
+    "extensions.json": (
+        "schema_version", "analysis_model", "train_model", "spectral", "wasserstein", "td",
+    ),
 }  # fmt: skip
 
 KIND_CHECKS = {

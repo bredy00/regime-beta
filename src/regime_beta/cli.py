@@ -27,6 +27,8 @@ COMMANDS = {
     "verify": "recompute the artifact checksums and report any difference",
     "prereg": "create, check or update the pre-registration lock, or record the data vintage",
     "all": "fetch, fit, bootstrap, evaluate, report and write checksums in one go",
+    "extend": "exploratory, not pre-registered: backtests, networks, propagators, TD, Wasserstein",
+    "health": "health check of the environment, every procedure, the artifacts and the gateway",
 }
 
 
@@ -183,6 +185,15 @@ def run_command(cfg: Config, args: argparse.Namespace) -> int:
         from regime_beta.experiment.artifacts import write_checksums
 
         write_checksums(cfg.results_dir)
+    if args.command == "extend":
+        from regime_beta.experiment.extend import extend
+
+        extend(cfg)
+    if args.command == "health":
+        from regime_beta.experiment.extend import health_step
+
+        _, frame = health_step(cfg)
+        return 1 if (frame["status"] == "FAIL").any() else 0
     if args.command == "verify":
         changed = run.verify(cfg)
         for path in changed:
