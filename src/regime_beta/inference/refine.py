@@ -3,6 +3,7 @@ degeneracy (SPEC 6.5 to 6.9)."""
 
 from __future__ import annotations
 
+import os
 from dataclasses import replace
 from functools import partial
 
@@ -49,7 +50,10 @@ def _eta_objective(
 
 _value_and_grad = jax.jit(jax.value_and_grad(_eta_objective), static_argnames=("spec",))
 _gradient = jax.grad(_eta_objective)
-HESSIAN_BLOCK = 32  # Hessian columns per forward-over-reverse pass, which bounds the memory
+HESSIAN_BLOCK = 32  # directions per block when the backend reports no memory analysis
+MAX_BLOCK = 64
+HESSIAN_BUDGET_MB = 1536  # temporary memory of one block; REGIME_BETA_HESSIAN_MB overrides
+_BLOCK_SIZES: dict[tuple, int] = {}
 
 
 @partial(jax.jit, static_argnames=("spec",))
@@ -75,6 +79,35 @@ def _hessian_columns(
     return jax.vmap(along)(tangents)
 
 
+def hessian_block(
+    eta: np.ndarray,
+    F: jax.Array,
+    Y: jax.Array,
+    mask: jax.Array,
+    sigma0: PooledScale | None,
+    spec: ModelSpec,
+) -> int:
+    """Directions per Hessian block (resource guard): the largest power of two up to 64 whose
+    temporary memory, as XLA's memory analysis of the compiled block reports it, fits the
+    budget. Depends only on the shapes and the budget, so runs on one machine stay identical;
+    32 when the backend reports no analysis."""
+    key = (spec, tuple(F.shape), tuple(Y.shape), int(eta.size))
+    if key not in _BLOCK_SIZES:
+        budget = float(os.environ.get("REGIME_BETA_HESSIAN_MB", HESSIAN_BUDGET_MB)) * 2**20
+        probe = 4
+        try:
+            tangents = jnp.zeros((probe, eta.size))
+            lowered = _hessian_columns.lower(
+                jnp.asarray(eta), tangents, F, Y, mask, sigma0, spec=spec
+            )
+            per = lowered.compile().memory_analysis().temp_size_in_bytes / probe
+            size = int(2 ** np.floor(np.log2(max(budget / max(per, 1.0), 1.0))))
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            size = HESSIAN_BLOCK
+        _BLOCK_SIZES[key] = min(max(size, 1), MAX_BLOCK)
+    return _BLOCK_SIZES[key]
+
+
 class Objective:
     """O(eta) of one fit on its masked sample, as NumPy values for SciPy."""
 
@@ -92,13 +125,14 @@ class Objective:
 
     def information(self, eta: np.ndarray, free: np.ndarray) -> np.ndarray:
         """I = -d2 O / d eta2 on the free coordinates, symmetrised; only the free columns
-        are computed, HESSIAN_BLOCK at a time."""
+        are computed, hessian_block() directions at a time."""
         free = np.asarray(free)
         p = np.asarray(eta).size
         rows = []
-        for start in range(0, free.size, HESSIAN_BLOCK):
-            chunk = free[start : start + HESSIAN_BLOCK]
-            tangents = np.zeros((HESSIAN_BLOCK, p))
+        size = hessian_block(np.asarray(eta), self.F, self.Y, self.mask, self.sigma0, self.spec)
+        for start in range(0, free.size, size):
+            chunk = free[start : start + size]
+            tangents = np.zeros((size, p))
             tangents[np.arange(chunk.size), chunk] = 1.0
             block = _hessian_columns(
                 jnp.asarray(eta), jnp.asarray(tangents), self.F, self.Y, self.mask,
