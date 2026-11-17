@@ -51,7 +51,7 @@ Files: `data/french.py`, `data/sources.py`, `data/panel.py`, `data/qa.py`, `test
 - [x] **D4** `panel.build_panel` with the fixed end date and date-based split, `panel.data_id`, `panel.to_arrays`, `panel.load_panel` (SPEC 3.2, 3.3). The panel and `panel_meta.json` go to `cfg.processed_dir` (`data/processed/<experiment>/`), and the meta holds `raw_sha256` by role. Test T11, including every point of the contract.
 - [x] **D5** `qa.run_checks` including the split gate and the window-end gate (SPEC 3.4). Test T25 with a fixture whose factors are shifted by one day and one whose factor file ends a month early.
 - [x] **D6** `experiment.run.fetch` behind `regime-beta fetch`: write the panel and `panel_meta.json`, print the QA report in ASCII, including the effective last date. When the CLI passes the recorded vintage (`pinned`), reuse exactly the cached raw files with those digests and fail if one is missing (SPEC 3.5).
-- [ ] **D7** Record the data vintage (SPEC 3.5, 9.9), once, after the first real fetch and before any fit:
+- [x] **D7** Record the data vintage (SPEC 3.5, 9.9), once, after the first real fetch and before any fit:
   1. `uv run regime-beta prereg --record-data`;
   2. commit `prereg.lock` and push.
 
