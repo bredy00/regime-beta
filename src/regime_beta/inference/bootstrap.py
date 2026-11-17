@@ -18,7 +18,7 @@ from regime_beta.core.keys import BOOTSTRAP, key_for
 from regime_beta.inference import refine
 from regime_beta.inference.em import FitResult, e_step, run_batch
 from regime_beta.inference.information import free_index, observed_information
-from regime_beta.model.likelihood import PooledScale, posterior
+from regime_beta.model.likelihood import PooledScale, smoothed_gamma
 from regime_beta.model.params import Params, block_slices, permute, to_unconstrained
 from regime_beta.model.simulate import simulate
 from regime_beta.model.spec import ModelSpec
@@ -35,6 +35,8 @@ class BootstrapResult(NamedTuple):
     n_requested: int
     n_excluded: int
     n_relabelled: int
+    reasons: dict[str, int] | None = None  # excluded replicates: "not converged", "degenerate"
+    iterations: np.ndarray | None = None  # EM iterations of every replicate, in order
 
 
 class Decision(NamedTuple):
@@ -136,8 +138,10 @@ def _own_fits(
 
 @partial(jax.jit, static_argnames=("spec",))
 def _gamma_on(params: Params, F: jax.Array, Y: jax.Array, spec: ModelSpec) -> jax.Array:
-    """Smoothed probabilities of every replicate's parameters on the original data."""
-    return jax.vmap(lambda p: posterior(p, F, Y, spec).gamma)(params)
+    """Smoothed probabilities of every replicate's parameters on the original data, by the
+    log-space pass: on data a replicate does not fit, the scaled recursion can return NaN
+    (0 / 0 or 0 x inf; the full dry run of 2026-11-17 stopped on replicate 1420) (SPEC 7.5)."""
+    return jax.vmap(lambda p: smoothed_gamma(p, F, Y, spec))(params)
 
 
 def _take(tree: object, i: int) -> object:
@@ -178,6 +182,8 @@ def bootstrap(
 
     replicates: list[Params] = []
     excluded = relabelled = 0
+    reasons = {"not converged": 0, "degenerate": 0}
+    iterations: list[int] = []
     for start in range(0, inf.n_boot, BOOT_BATCH):
         ids = list(range(start, min(inf.n_boot, start + BOOT_BATCH)))
         padded = ids + [ids[-1]] * (BOOT_BATCH - len(ids))
@@ -187,6 +193,7 @@ def bootstrap(
         runs = run_batch(starts, F_b, Y_b, mask, spec, sigma0, est.em_max_iter, est.em_tol)
         post, obj = _own_fits(runs.params, F_b, Y_b, mask, sigma0, spec=spec)
         gamma_orig = np.asarray(_gamma_on(runs.params, F_obs, Y_obs, spec=spec))
+        iterations += [int(v) for v in runs.iterations[: len(ids)]]
         for i in range(len(ids)):
             params_i = _take(runs.params, i)
             rep = FitResult(
@@ -202,10 +209,23 @@ def bootstrap(
                 rep = replace(rep, free=refine.apply_boundary_rules(rep, est))
                 rep = refine.polish(rep, rep_panel, est, sigma0)
                 params_i = rep.params
-                gamma_i = np.asarray(posterior(params_i, F_obs, Y_obs, spec).gamma)
-            if not runs.converged[i] or refine.degeneracy(rep, est):
+                one = jax.tree.map(lambda x: x[None], params_i)
+                gamma_i = np.asarray(_gamma_on(one, F_obs, Y_obs, spec=spec)[0])
+            reason = (
+                "not converged" if not runs.converged[i]
+                else "degenerate" if refine.degeneracy(rep, est)
+                else ""
+            )  # fmt: skip
+            if reason:
                 excluded += 1
+                reasons[reason] += 1
                 continue
+            if se_coords is None and not np.isfinite(gamma_i).all():
+                raise ValueError(
+                    f"bootstrap replicate {ids[i]} of {spec.name} converged and is not "
+                    "degenerate, but its smoothed probabilities on the original data are not "
+                    "finite even in log space; this is a bug (SPEC 7.5)"
+                )
             if se_coords is None:
                 perm = align_posterior(gamma_hat, gamma_i)
             else:
@@ -215,7 +235,9 @@ def bootstrap(
                 relabelled += 1
                 params_i = permute(params_i, perm)
             replicates.append(params_i)
-    return BootstrapResult(replicates, inf.n_boot, excluded, relabelled)
+    return BootstrapResult(
+        replicates, inf.n_boot, excluded, relabelled, reasons, np.asarray(iterations)
+    )
 
 
 def _largest(dev: np.ndarray, share: float) -> float:

@@ -169,6 +169,7 @@ def bootstrap(cfg: Config) -> Path:
         frame = pd.DataFrame(draws, columns=[str(i) for i in range(draws.shape[1])])
         artifacts.write_parquet(out / model / "bootstrap.parquet", frame)
         share = result.n_excluded / max(result.n_requested, 1)
+        its = np.asarray(result.iterations if result.iterations is not None else [], dtype=float)
         artifacts.write_json(
             out / model / "bootstrap.json",
             {
@@ -176,6 +177,9 @@ def bootstrap(cfg: Config) -> Path:
                 "n_excluded": result.n_excluded, "n_relabelled": result.n_relabelled,
                 "excluded_share": share,
                 "excluded_flag": share > cfg.inference.max_excluded_share,
+                "excluded_reasons": result.reasons or {},
+                "iterations_median": float(np.median(its)) if its.size else None,
+                "iterations_max": int(its.max()) if its.size else None,
             },
         )  # fmt: skip
         print(f"bootstrap: {model}: {len(draws)} of {result.n_requested} replicates kept, "

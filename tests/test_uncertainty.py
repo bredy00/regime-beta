@@ -246,6 +246,32 @@ def test_alignment_restores_permuted_replicates() -> None:  # T20
         assert np.array_equal(by_cost, np.argsort(pi))
 
 
+def test_alignment_survives_parameters_that_misfit_the_original_data() -> None:
+    """A replicate's parameters can make a day of the original panel hundreds of nats likelier
+    under a regime its filter cannot reach; the scaled recursion then returns NaN (the full dry
+    run of 2026-11-17 stopped on such a replicate). Alignment evaluates the replicate with the
+    log-space pass, which agrees with the scaled one wherever that one works (SPEC 7.5)."""
+    spec = ModelSpec(K=2, N=3, F=2, tails="gaussian")
+    truth = random_params(spec, seed=160)
+    f, y, _ = simulate.simulate(truth, spec, 300, key_for(160, TEST, 1))
+    batch = jax.tree.map(lambda x: x[None], truth)
+    ordinary = np.asarray(bootstrap._gamma_on(batch, f, y, spec=spec)[0])
+    expected = np.asarray(smoothed(truth, f, y, spec=spec).gamma)
+    assert np.allclose(ordinary, expected, rtol=0, atol=1e-12)
+    # regime 0 absorbing, regime 1 with 100 times the residual variance, and a 60% residual
+    # move on day 250: the filter has lost regime 1 entirely by then
+    stuck = truth._replace(
+        A=jnp.array([[1.0, 0.0], [0.5, 0.5]]), sigma_e=truth.sigma_e.at[1].multiply(100.0)
+    )
+    y_bad = y.at[250].add(60.0)
+    assert not np.isfinite(np.asarray(smoothed(stuck, f, y_bad, spec=spec).gamma)).all()
+    batch = jax.tree.map(lambda x: x[None], stuck)
+    robust = np.asarray(bootstrap._gamma_on(batch, f, y_bad, spec=spec)[0])
+    assert np.isfinite(robust).all()
+    assert np.allclose(robust.sum(axis=1), 1.0, rtol=0, atol=1e-12)
+    assert np.allclose(robust[:251, 1], 1.0, rtol=0, atol=1e-9)  # only regime 1 reaches day 250
+
+
 def test_decision_interval_is_dual_to_the_p_value() -> None:  # T36
     deviations = np.round(draws(153, (1999,), 1) * 1024) / 1024  # dyadic: exact arithmetic
     for estimate in np.arange(-64, 65) / 16:

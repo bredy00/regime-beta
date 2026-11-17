@@ -84,6 +84,37 @@ def posterior(
     )
 
 
+def log_smoother(pi: jax.Array, A: jax.Array, log_b: jax.Array) -> jax.Array:
+    """Smoothed probabilities P(S_t = k | I_T), shape (T, K), by forward-backward in log
+    space. Equal to posterior(...).gamma wherever the scaled recursion works, and finite where
+    it is not: parameters met on data they were not fitted to, with exact zeros in A, can
+    drive the scaled normaliser to zero (0 / 0), or leave a regime with exactly zero filtered
+    mass whose backward variable overflows (0 x inf). Bootstrap alignment needs it (SPEC 7.5);
+    log L is finite whenever the log-densities are, because a path that keeps to positive
+    entries of A exists."""
+    log_a = jnp.log(A)
+    first = jnp.log(pi) + log_b[0]
+    first = first - logsumexp(first)
+
+    def forward(prev: jax.Array, lb_t: jax.Array) -> tuple[jax.Array, jax.Array]:
+        cur = logsumexp(prev[:, None] + log_a, axis=0) + lb_t
+        cur = cur - logsumexp(cur)
+        return cur, cur
+
+    _, rest = lax.scan(forward, first, log_b[1:])
+    log_alpha = jnp.concatenate([first[None], rest])
+
+    def backward(nxt: jax.Array, lb_next: jax.Array) -> tuple[jax.Array, jax.Array]:
+        cur = logsumexp(log_a + (lb_next + nxt)[None, :], axis=1)
+        cur = cur - logsumexp(cur)
+        return cur, cur
+
+    last = jnp.zeros_like(first)
+    _, betas = lax.scan(backward, last, log_b[1:], reverse=True)
+    log_g = log_alpha + jnp.concatenate([betas, last[None]])
+    return jnp.exp(log_g - logsumexp(log_g, axis=1, keepdims=True))
+
+
 def viterbi(pi: jax.Array, A: jax.Array, log_b: jax.Array) -> jax.Array:
     """Most likely regime path (length T), in log space. PLAN C3."""
     log_a = jnp.log(A)

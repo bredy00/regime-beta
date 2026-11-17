@@ -303,6 +303,68 @@ def test_hmm_jit_compiles() -> None:
     jax.jit(hmm.viterbi)(jnp.asarray(pi), jnp.asarray(trans), jnp.asarray(a + c))
 
 
+def underflow_case() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Parameters met on data they were not fitted to. Regime 0 cannot move to regime 2 (an
+    exact zero in A), days 0 to 3 make regimes 1 and 2 about 800 nats less likely, and day 4
+    is 2,000 nats likelier under regime 2. The scaled normaliser of day 4 underflows to zero,
+    yet log L is finite: the path 0, 0, 0, 1, 2, ... has positive probability."""
+    pi = np.full(3, 1.0 / 3)
+    trans = np.array([[0.9, 0.1, 0.0], [0.05, 0.9, 0.05], [0.1, 0.1, 0.8]])
+    log_b = np.zeros((6, 3))
+    log_b[:4, 1:] = -800.0
+    log_b[4] = [-2000.0, -2000.0, 0.0]
+    log_b[5] = [-1.0, -2.0, -0.5]
+    return pi, trans, log_b
+
+
+def test_log_space_smoother_matches_the_scaled_recursion() -> None:
+    pi, trans, a, c = hmm_case(28)
+    _, gamma, _, _, _ = brute_force(pi, trans, a, c)
+    smooth = np.asarray(jax.jit(hmm.log_smoother)(*(jnp.asarray(x) for x in (pi, trans, a + c))))
+    assert np.allclose(smooth, gamma, rtol=0, atol=1e-10)
+    scaled = np.asarray(run_posterior(pi, trans, a, c).gamma)
+    assert np.allclose(smooth, scaled, rtol=0, atol=1e-12)
+
+
+def test_log_space_smoother_survives_an_underflow() -> None:
+    pi, trans, log_b = underflow_case()
+    with np.errstate(divide="ignore"):
+        paths, lp = path_log_probs(pi, trans, log_b)
+    weights = np.exp(lp - logsumexp(lp))
+    gamma = np.zeros(log_b.shape)
+    for w, p in zip(weights, paths, strict=True):
+        gamma[np.arange(len(p)), list(p)] += w
+    scaled = run_posterior(pi, trans, log_b, np.zeros_like(log_b))
+    assert not np.isfinite(np.asarray(scaled.gamma)).all()  # the case does underflow
+    smooth = np.asarray(hmm.log_smoother(*(jnp.asarray(x) for x in (pi, trans, log_b))))
+    assert np.allclose(smooth, gamma, rtol=0, atol=1e-12)
+    assert np.allclose(smooth.sum(axis=1), 1.0, rtol=0, atol=1e-12)
+
+
+def test_log_space_smoother_survives_a_backward_overflow() -> None:
+    """The failure of the full dry run (replicate 1420): no regime can move into regime 2,
+    whose filtered mass underflows to exactly zero on day 0; days 3 to 5 are 400 nats likelier
+    under it, so its backward variable grows by e^400 a day and overflows, and 0 x inf = NaN.
+    In exact arithmetic the path that stays in regime 2 wins by about 390 nats."""
+    pi = np.full(3, 1.0 / 3)
+    trans = np.array([[0.9, 0.1, 0.0], [0.1, 0.9, 0.0], [0.03, 0.03, 0.94]])
+    log_b = np.array(
+        [[0.0, 0.0, -800.0], [0.0, -1.0, -5.0], [-1.0, 0.0, -5.0]] + [[-400.0, -400.0, 0.0]] * 3
+    )
+    with np.errstate(divide="ignore"):
+        paths, lp = path_log_probs(pi, trans, log_b)
+    weights = np.exp(lp - logsumexp(lp))
+    gamma = np.zeros(log_b.shape)
+    for w, p in zip(weights, paths, strict=True):
+        gamma[np.arange(len(p)), list(p)] += w
+    scaled = run_posterior(pi, trans, log_b, np.zeros_like(log_b))
+    assert np.isfinite(np.asarray(scaled.filtered)).all()  # the forward pass is fine
+    assert not np.isfinite(np.asarray(scaled.gamma)).all()  # the backward pass is not
+    smooth = np.asarray(hmm.log_smoother(*(jnp.asarray(x) for x in (pi, trans, log_b))))
+    assert np.allclose(smooth, gamma, rtol=0, atol=1e-12)
+    assert np.allclose(smooth[:, 2], 1.0, rtol=0, atol=1e-12)
+
+
 # --- C4: test statistics (T23, T24) --------------------------------------------------------------
 
 

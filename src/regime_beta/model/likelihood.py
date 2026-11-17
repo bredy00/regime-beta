@@ -112,6 +112,15 @@ def posterior(
     return hmm.posterior(pi, params.A, a, c, keep)
 
 
+def smoothed_gamma(params: Params, F: jax.Array, Y: jax.Array, spec: ModelSpec) -> jax.Array:
+    """Smoothed regime probabilities (T, K) with uniform pi by the log-space pass of
+    core.hmm.log_smoother: for parameters evaluated on data they were not fitted to, such as
+    a bootstrap replicate on the original panel (SPEC 7.5)."""
+    em = emission_logdens(params, F, Y, spec)
+    pi = jnp.full(spec.K, 1.0 / spec.K, dtype=F.dtype)
+    return hmm.log_smoother(pi, params.A, em.a + em.c)
+
+
 def predictive_logdens(
     params: Params, F: jax.Array, Y: jax.Array, spec: ModelSpec, mask: jax.Array | None = None
 ) -> Predictive:
