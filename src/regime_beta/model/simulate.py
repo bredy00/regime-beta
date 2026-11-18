@@ -18,16 +18,27 @@ def _latent_scale(key: jax.Array, nu: jax.Array) -> jax.Array:
 
 
 def simulate(
-    params: Params, spec: ModelSpec, T: int, key: jax.Array, F_given: jax.Array | None = None
+    params: Params,
+    spec: ModelSpec,
+    T: int,
+    key: jax.Array,
+    F_given: jax.Array | None = None,
+    first_state: int | jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Draw (F, Y, states) of length T exactly from the fitted model: S_1 uniform (the model's
     pi), latent scales per the scale link. Without the factor block, F_given (the observed
-    factors) is required and the draw is conditional on it. PLAN M5."""
+    factors) is required and the draw is conditional on it. PLAN M5.
+
+    first_state fixes S_1 instead, to continue a chain (T48, amendment A2); every other draw
+    is the same as without it, so the default draws are unchanged."""
     if not spec.factor_block and F_given is None:
         raise ValueError("without the factor block, simulate needs the observed factors F_given")
     k_first, k_path, k_tau_f, k_tau_e, k_z_f, k_z_e = jax.random.split(key, 6)
     log_a = jnp.log(params.A)
-    first = jax.random.randint(k_first, (), 0, spec.K)
+    if first_state is None:
+        first = jax.random.randint(k_first, (), 0, spec.K)
+    else:
+        first = jnp.asarray(first_state, dtype=int)  # randint's default integer dtype
 
     def step(state: jax.Array, key_t: jax.Array) -> tuple[jax.Array, jax.Array]:
         nxt = jax.random.categorical(key_t, log_a[state])

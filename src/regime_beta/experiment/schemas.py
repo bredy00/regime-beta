@@ -50,6 +50,8 @@ CSV_COLUMNS: dict[str, dict[str, str]] = {
         "event": "str", "date": "date", "ticker": "str", "n_before": "int", "n_after": "int",
         "regimes": "int", "wald_f": "float", "df_num": "int", "df_den": "int", "p_value": "float",
         "p_bh": "float", "shift_market_loading": "float", "events_in_regression": "int",
+        "identified": "bool", "n_placebo": "int", "placebo_reject_share": "float",
+        "placebo_percentile": "float",  # amendment A2
     },
     "k_sensitivity.csv": {
         "model": "str", "K": "int", "scale_link": "str", "eligible": "bool", "selected": "bool",

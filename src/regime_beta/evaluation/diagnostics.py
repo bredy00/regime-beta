@@ -25,6 +25,8 @@ from regime_beta.model.moments import capm_beta, static_moments
 from regime_beta.model.spec import ModelSpec
 
 MIN_EVENT_DAYS = 250  # days needed on each side of a composition event (SPEC 8.9)
+PLACEBO_BAND = 126  # placebo days lie more than this many trading days from every event (A2)
+PLACEBO_CHUNK = 64  # placebo days per vectorised batch
 MIN_REGIME_DAYS = 30  # smaller regimes of the factor-only path share one pooled block
 SOURCE_RANDOM = 16  # random candidates of the regime-source HMM besides the two volatility ones
 
@@ -224,21 +226,92 @@ def regime_source(
 
 
 def _blocks(path: np.ndarray) -> np.ndarray:
-    """Regime blocks of the factor-only path: regimes with fewer than 30 days share one."""
+    """Regime blocks of the factor-only path: regimes with fewer than 30 days share one pooled
+    block, and a pooled block of fewer than 30 days joins the largest block (amendment A2: a
+    block of a few days is fitted exactly, with zero residual variance and infinite weight)."""
     counts = np.bincount(path)
     small = counts < MIN_REGIME_DAYS
     labels = np.where(small[path], -1, path)
+    if 0 < np.sum(labels == -1) < MIN_REGIME_DAYS and not small.all():
+        labels = np.where(labels == -1, int(np.argmax(np.where(small, -1, counts))), labels)
     _, block = np.unique(labels, return_inverse=True)
     return block
+
+
+def _identified(block: np.ndarray, day: int, others: list[int]) -> bool:
+    """A shift from `day` is identified when some regime block has at least 30 days on each
+    side of it between the neighbouring shift dates of the same regression, or the ends of
+    the sample (amendment A2)."""
+    lo = max([e for e in others if e <= day], default=0)
+    hi = min([e for e in others if e > day], default=block.size)
+    n = int(block.max()) + 1
+    before = np.bincount(block[lo:day], minlength=n)
+    after = np.bincount(block[day:hi], minlength=n)
+    return bool(np.any((before >= MIN_REGIME_DAYS) & (after >= MIN_REGIME_DAYS)))
+
+
+def _weights(X: np.ndarray, y: np.ndarray, block: np.ndarray) -> np.ndarray:
+    """1 / residual variance of each day's regime block, from an unweighted first fit."""
+    beta0 = linalg.lstsq(X, y)[0]
+    resid0 = y - X @ beta0
+    var = np.array([np.mean(resid0[block == b] ** 2) for b in range(block.max() + 1)])
+    return 1.0 / var[block]
+
+
+def placebo_statistics(
+    X: np.ndarray,
+    y: np.ndarray,
+    block: np.ndarray,
+    Z: np.ndarray,
+    kept: list[int],
+    all_events: list[int],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(days, Wald F, p-value) of the composition-break test at the placebo days of one
+    ticker's regression X (amendment A2): every day with at least 250 days before it and 250
+    from it on, more than PLACEBO_BAND days from every event inside the sample (all_events,
+    day indices), whose shift is identified given the regression's events (kept). At each
+    such day the regression gains one block of F + 1 shifts from that day, with X's weights
+    kept; its HC3 Wald F comes from Frisch-Waugh-Lovell on the weighted design, vectorised
+    over days."""
+    T, q = Z.shape
+    days = np.arange(MIN_EVENT_DAYS, T - MIN_EVENT_DAYS + 1)
+    if all_events:
+        days = days[np.all(np.abs(days[:, None] - np.asarray(all_events)[None]) > PLACEBO_BAND, 1)]
+    days = np.array([d for d in days if _identified(block, int(d), kept)], dtype=np.int64)
+    if days.size == 0:
+        return days, np.empty(0), np.empty(0)
+    sw = np.sqrt(_weights(X, y, block))
+    Xw, yw, Zw = X * sw[:, None], y * sw, Z * sw[:, None]
+    Q, _ = np.linalg.qr(Xw)
+    My = yw - Q @ (Q.T @ yw)  # weighted residuals of X's regression
+    h0 = np.sum(Q**2, axis=1)  # leverages of X's weighted design
+    # sums over t >= d, for every d at once: Q_t' Zw_t, Zw_t' Zw_t and Zw_t My_t
+    QZ = np.cumsum((Q[:, :, None] * Zw[:, None, :])[::-1], axis=0)[::-1]
+    ZZ = np.cumsum((Zw[:, :, None] * Zw[:, None, :])[::-1], axis=0)[::-1]
+    ZM = np.cumsum((Zw * My[:, None])[::-1], axis=0)[::-1]
+    t = np.arange(T)
+    wald = np.empty(days.size)
+    for s in range(0, days.size, PLACEBO_CHUNK):
+        d = days[s : s + PLACEBO_CHUNK]
+        S = QZ[d]  # Q' P_d
+        RR = ZZ[d] - np.einsum("cpk,cpl->ckl", S, S)  # R' R with R = (I - Q Q') P_d
+        RRinv = np.linalg.inv(RR)
+        b = np.einsum("ckl,cl->ck", RRinv, ZM[d])  # the shifts: (R'R)^-1 R' M y
+        R = (t[None, :] >= d[:, None])[:, :, None] * Zw[None] - np.einsum("tp,cpk->ctk", Q, S)
+        e = My[None] - np.einsum("ctk,ck->ct", R, b)
+        h = h0[None] + np.einsum("ctk,ckl,ctl->ct", R, RRinv, R)
+        meat = np.einsum("ctk,ct,ctl->ckl", R, (e / (1.0 - h)) ** 2, R)
+        cov = RRinv @ meat @ RRinv
+        wald[s : s + PLACEBO_CHUNK] = (
+            np.einsum("ck,ck->c", b, np.linalg.solve(cov, b[:, :, None])[:, :, 0]) / q
+        )
+    return days, wald, stats.f.sf(wald, q, T - X.shape[1] - q)
 
 
 def _hc3_wald(X: np.ndarray, y: np.ndarray, block: np.ndarray, tests: list[slice]) -> tuple:
     """Weighted regression with weights 1 / residual variance of each regime block (from an
     unweighted first fit), HC3 covariance, and the Wald F of each slice of coefficients."""
-    beta0 = linalg.lstsq(X, y)[0]
-    resid0 = y - X @ beta0
-    var = np.array([np.mean(resid0[block == b] ** 2) for b in range(block.max() + 1)])
-    w = 1.0 / var[block]
+    w = _weights(X, y, block)
     Xw, yw = X * np.sqrt(w)[:, None], y * np.sqrt(w)
     factor = linalg.cho_factor(Xw.T @ Xw, lower=True)
     beta = linalg.cho_solve(factor, Xw.T @ yw)
@@ -258,51 +331,72 @@ def _hc3_wald(X: np.ndarray, y: np.ndarray, block: np.ndarray, tests: list[slice
 
 
 def composition_breaks(
-    panel: PanelArrays, events: tuple[CompositionEvent, ...], factor_path: np.ndarray | None
+    panel: PanelArrays,
+    events: tuple[CompositionEvent, ...],
+    factor_path: np.ndarray | None,
+    placebo: bool = True,
 ) -> pd.DataFrame:
-    """Rows of composition_breaks.csv (SPEC 8.9). One regression per ticker listed in any
-    event: the sector on the factors with coefficients specific to each regime of factor_path
-    (one regime when None; regimes with fewer than 30 days pooled), plus post-event shifts,
-    common to all regimes, for every event that lists the ticker and has at least 250 days on
-    either side; days weighted by the inverse residual variance of their regime from a first
+    """Rows of composition_breaks.csv (SPEC 8.9, amendment A2). One regression per ticker
+    listed in any event: the sector on the factors with coefficients specific to each regime
+    block of factor_path (one regime when None; see _blocks), plus post-event shifts, common
+    to all regimes, for every event that lists the ticker, has at least 250 days on either
+    side and whose shifts are identified (_identified; checked until every remaining event
+    is); days weighted by the inverse residual variance of their block from a first
     unweighted fit of the same regression. For each event, the HC3 Wald test of its F + 1
     shifts in F form; Benjamini-Hochberg within each event; events_in_regression counts the
-    shift blocks. Events without enough days are listed with NaN. PLAN V5, test T48."""
+    shift blocks. Other events are listed with NaN. With placebo, each ticker's placebo days
+    (placebo_statistics) give n_placebo, the share of them rejecting at 5% and each event's
+    percentile among them: descriptive context, never a p-value. PLAN V5, test T48."""
     T, n_f = panel.F.shape
     path = np.zeros(T, dtype=np.int64) if factor_path is None else np.asarray(factor_path)[:T]
     block = _blocks(path)
     Z = np.hstack([np.ones((T, 1)), panel.F])
     regime_cols = [Z * (block == b)[:, None] for b in range(block.max() + 1)]
+    base = sum(c.shape[1] for c in regime_cols)
     days = panel.dates.astype("datetime64[D]")
+    start = {ev.name: int(np.sum(days < np.datetime64(ev.date, "D"))) for ev in events}
+    inside = sorted({start[ev.name] for ev in events if 0 < start[ev.name] < T})
     rows = []
     tickers = sorted({t for ev in events for t in ev.tickers}, key=panel.tickers.index)
     for ticker in tickers:
+        y = panel.Y[:, panel.tickers.index(ticker)]
         mine = [ev for ev in events if ticker in ev.tickers]
-        after = {ev.name: days >= np.datetime64(ev.date, "D") for ev in mine}
-        usable = [ev for ev in mine if MIN_EVENT_DAYS <= after[ev.name].sum() <= T - MIN_EVENT_DAYS]
-        X = np.hstack(regime_cols + [Z * after[ev.name][:, None] for ev in usable])
-        base = sum(c.shape[1] for c in regime_cols)
-        tests = [
-            slice(base + i * (n_f + 1), base + (i + 1) * (n_f + 1)) for i in range(len(usable))
-        ]
-        results = dict(zip([ev.name for ev in usable],
-                           _hc3_wald(X, panel.Y[:, panel.tickers.index(ticker)], block, tests),
-                           strict=True)) if usable else {}  # fmt: skip
-        for i, ev in enumerate(mine):
-            n_after = int(after[ev.name].sum())
-            res = results.get(ev.name)
-            shift = (
-                float(res[4][tests[[e.name for e in usable].index(ev.name)]][1]) if res else np.nan
+        usable = [ev for ev in mine if MIN_EVENT_DAYS <= start[ev.name] <= T - MIN_EVENT_DAYS]
+        kept = list(usable)
+        changed = True
+        while changed:  # drop unidentified events until every remaining one is identified
+            changed = False
+            for ev in list(kept):
+                others = [start[o.name] for o in kept if o is not ev]
+                if not _identified(block, start[ev.name], others):
+                    kept.remove(ev)
+                    changed = True
+        X = np.hstack(regime_cols + [Z * (np.arange(T) >= start[ev.name])[:, None] for ev in kept])
+        tests = [slice(base + i * (n_f + 1), base + (i + 1) * (n_f + 1)) for i in range(len(kept))]
+        results = dict(zip([ev.name for ev in kept], _hc3_wald(X, y, block, tests),
+                           strict=True)) if kept else {}  # fmt: skip
+        if placebo:
+            _, wald_d, p_d = placebo_statistics(
+                X, y, block, Z, [start[ev.name] for ev in kept], inside
             )
+        else:
+            wald_d = p_d = np.empty(0)
+        share = float(np.mean(p_d <= 0.05)) if wald_d.size else np.nan
+        for ev in mine:
+            n_after = T - start[ev.name]
+            res = results.get(ev.name)
+            sl = tests[kept.index(ev)] if res else None
             rows.append({
                 "event": ev.name, "date": str(ev.date), "ticker": ticker,
                 "n_before": T - n_after, "n_after": n_after, "regimes": int(block.max() + 1),
                 "wald_f": res[0] if res else np.nan, "df_num": res[1] if res else n_f + 1,
                 "df_den": res[2] if res else 0, "p_value": res[3] if res else np.nan,
-                "p_bh": np.nan, "shift_market_loading": shift,
-                "events_in_regression": len(usable),
+                "p_bh": np.nan, "shift_market_loading": float(res[4][sl][1]) if res else np.nan,
+                "events_in_regression": len(kept), "identified": res is not None,
+                "n_placebo": int(wald_d.size), "placebo_reject_share": share,
+                "placebo_percentile": float(np.mean(wald_d < res[0]))
+                if res and wald_d.size else np.nan,
             })  # fmt: skip
-            del i
     frame = pd.DataFrame(rows)
     for name in frame["event"].unique() if len(frame) else []:
         rows_ = (frame["event"] == name) & frame["p_value"].notna()

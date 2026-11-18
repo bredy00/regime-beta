@@ -309,6 +309,18 @@ def test_simulate_is_deterministic_and_well_formed() -> None:
     assert set(np.unique(np.asarray(s1))) <= {0, 1, 2}
 
 
+def test_a_given_first_state_changes_only_the_first_state() -> None:  # A2
+    spec = ModelSpec(K=3, N=3, F=2)
+    params = random_params(spec, seed=64)
+    key = key_for(64, TEST, 1)
+    f, y, s = (np.asarray(x) for x in simulate.simulate(params, spec, 400, key))
+    same = simulate.simulate(params, spec, 400, key, first_state=int(s[0]))
+    assert all(np.array_equal(a, np.asarray(b)) for a, b in zip((f, y, s), same, strict=True))
+    other = (int(s[0]) + 1) % 3
+    _, _, s2 = simulate.simulate(params, spec, 400, key, first_state=other)
+    assert int(s2[0]) == other
+
+
 def test_simulated_regimes_and_covariances_match_the_model() -> None:
     spec = ModelSpec(K=2, N=3, F=2)
     params = random_params(spec, seed=61)._replace(

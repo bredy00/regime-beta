@@ -417,11 +417,89 @@ def hand_break_test(X: np.ndarray, y: np.ndarray, block: np.ndarray, cols: slice
     return wald, float(stats.f.sf(wald, q, len(y) - X.shape[1])), beta
 
 
+def direct_wald(X: np.ndarray, y: np.ndarray, w: np.ndarray, cols: slice) -> tuple:
+    """Weighted HC3 Wald F with given weights, by explicit inverses (placebo days, A2)."""
+    sw = np.sqrt(w)
+    Xw, yw = X * sw[:, None], y * sw
+    inv = np.linalg.inv(Xw.T @ Xw)
+    beta = inv @ Xw.T @ yw
+    e = yw - Xw @ beta
+    h = np.einsum("ti,ij,tj->t", Xw, inv, Xw)
+    s = Xw * (e / (1.0 - h))[:, None]
+    cov = inv @ (s.T @ s) @ inv
+    b, v = beta[cols], cov[cols, cols]
+    wald = float(b @ np.linalg.inv(v) @ b) / b.size
+    return wald, float(stats.f.sf(wald, b.size, len(y) - X.shape[1]))
+
+
+def test_a_small_pooled_block_joins_the_largest_block() -> None:  # T48 (A2)
+    path = np.repeat([0, 1, 2, 3], [500, 80, 10, 5])  # the pooled block would have 15 days
+    assert np.array_equal(diagnostics._blocks(path), np.repeat([0, 1, 0, 0], [500, 80, 10, 5]))
+    path = np.repeat([0, 1, 2, 3], [500, 80, 20, 15])  # 35 days: the pooled block stays
+    assert np.array_equal(diagnostics._blocks(path), np.repeat([1, 2, 0, 0], [500, 80, 20, 15]))
+
+
+def test_an_unidentified_event_is_listed_not_fitted() -> None:  # T48 (A2)
+    T = 700
+    f = draws(202, (T, 2), 1)
+    y = np.stack([0.1 + f @ np.array([1.0, 0.3]) + draws(202, (T,), 2 + i) for i in range(2)], 1)
+    path = np.where(np.arange(T) < 350, 0, 1)  # no regime on both sides of day 350
+    dates = np.datetime64("2018-01-01") + np.arange(T)
+    panel = PanelArrays(dates, f, y, np.zeros(T, bool), ("Mkt-RF", "SMB"), ("a", "b"))
+    events = (
+        CompositionEvent("switch", dates[350].astype(object), ("a",)),
+        CompositionEvent("later", dates[400].astype(object), ("b",)),  # regime 1 straddles it
+    )
+    table = diagnostics.composition_breaks(panel, events, path)
+    assert not validate_frame(table, CSV_COLUMNS["composition_breaks.csv"])
+    switch = table[table["event"] == "switch"].iloc[0]
+    assert not switch["identified"] and np.isnan(switch["wald_f"]) and np.isnan(switch["p_value"])
+    assert switch["events_in_regression"] == 0
+    later = table[table["event"] == "later"].iloc[0]
+    assert later["identified"] and np.isfinite(later["p_value"])
+    assert later["events_in_regression"] == 1
+    assert (table["n_placebo"] == 0).all() and table["placebo_reject_share"].isna().all()
+
+
+def test_placebo_statistics_match_direct_regressions() -> None:  # T48 (A2)
+    T, event = 900, 450
+    f = draws(203, (T, 2), 1)
+    noise = draws(203, (T,), 2) * np.where(np.arange(T) % 300 < 150, 1.0, 2.0)
+    y = 0.1 + f @ np.array([1.0, 0.3]) + noise
+    path = (np.arange(T) // 150) % 2
+    block = diagnostics._blocks(path)
+    Z = np.hstack([np.ones((T, 1)), f])
+    X = np.hstack(
+        [Z * (block == b)[:, None] for b in range(block.max() + 1)]
+        + [Z * (np.arange(T) >= event)[:, None]]
+    )
+    days, wald_d, p_d = diagnostics.placebo_statistics(X, y, block, Z, [event], [event])
+    assert list(days) == [d for d in range(250, T - 250 + 1) if abs(d - event) > 126]
+    b0 = np.linalg.lstsq(X, y, rcond=None)[0]
+    r0 = y - X @ b0
+    var = np.array([np.mean(r0[block == b] ** 2) for b in range(block.max() + 1)])
+    w = 1.0 / var[block]
+    for i, d in enumerate(days):
+        Xd = np.hstack([X, Z * (np.arange(T) >= d)[:, None]])
+        wald, p = direct_wald(Xd, y, w, slice(X.shape[1], X.shape[1] + 3))
+        assert wald_d[i] == pytest.approx(wald, rel=1e-10)
+        assert p_d[i] == pytest.approx(p, rel=1e-10, abs=1e-14)
+    dates = np.datetime64("2018-01-01") + np.arange(T)
+    panel = PanelArrays(dates, f, y[:, None], np.zeros(T, bool), ("Mkt-RF", "SMB"), ("a",))
+    table = diagnostics.composition_breaks(
+        panel, (CompositionEvent("mid", dates[event].astype(object), ("a",)),), path
+    )
+    row = table.iloc[0]
+    assert row["identified"] and row["n_placebo"] == len(days)
+    assert row["placebo_reject_share"] == pytest.approx(np.mean(p_d <= 0.05), abs=1e-15)
+    assert row["placebo_percentile"] == pytest.approx(np.mean(wald_d < row["wald_f"]), abs=1e-15)
+
+
 def test_composition_breaks_match_the_hand_computation() -> None:  # T48
     T = 600
     f = draws(200, (T, 2), 1)
     path = np.where(np.arange(T) < 300, 0, 1)
-    path[100:110] = 2  # a 10-day regime: pooled with nothing else, so it forms its own block
+    path[100:110] = 2  # a 10-day regime: its pooled block is too small and joins the largest (A2)
     y = np.stack([0.1 + f @ np.array([1.0, 0.3]) + draws(200, (T,), 2 + i) for i in range(3)], 1)
     panel = PanelArrays(
         np.datetime64("2018-01-01") + np.arange(T), f, y, np.zeros(T, bool), ("Mkt-RF", "SMB"),
@@ -435,8 +513,11 @@ def test_composition_breaks_match_the_hand_computation() -> None:  # T48
     table = diagnostics.composition_breaks(panel, events, path)
     assert not validate_frame(table, CSV_COLUMNS["composition_breaks.csv"])
     Z = np.hstack([np.ones((T, 1)), f])
-    small = np.bincount(path) < 30
+    counts = np.bincount(path)
+    small = counts < 30
     labels = np.where(small[path], -1, path)
+    if 0 < (labels == -1).sum() < 30:  # A2: a pooled block of fewer than 30 days joins the largest
+        labels = np.where(labels == -1, int(np.argmax(np.where(small, -1, counts))), labels)
     block = np.unique(labels, return_inverse=True)[1]
     regimes = [Z * (block == b)[:, None] for b in range(block.max() + 1)]
     d1, d2 = (np.arange(T) >= 260)[:, None], (np.arange(T) >= 340)[:, None]
@@ -609,7 +690,9 @@ def rarer_top(A: np.ndarray, factor: float = 5.0) -> np.ndarray:
 def break_rates(scenario: str) -> dict[str, float]:
     """Rejection rates at 5% of the composition-break tests on panels simulated from the
     realistic K = 3 design: XLU in the first event, XLK in both. The regime path is that of
-    the full model at the true parameters, as in the evidence of SPEC 8.9."""
+    the full model at the true parameters, as in the evidence of SPEC 8.9; the regime chain
+    continues across the event, and rates count the panels in which the event is identified
+    (A2)."""
     spec, params, record = realistic_design(3)
     T, first, _ = record["days"], *BREAK_EVENTS
     tickers, factors = tuple(record["tickers"]), tuple(record["factors"])
@@ -624,11 +707,12 @@ def break_rates(scenario: str) -> dict[str, float]:
     xlu, xlk = tickers.index("XLU"), tickers.index("XLK")
     tests = {"XLU first": ("XLU", "first"), "XLK first": ("XLK", "first"),
              "XLK second": ("XLK", "second")}  # fmt: skip
-    rejected = dict.fromkeys(tests, 0)
+    rejected, identified = dict.fromkeys(tests, 0), dict.fromkeys(tests, 0)
     for r in range(BREAK_PANELS):
-        k1, k2 = jax.random.split(key_for(48, TEST, BREAK_SCENARIOS.index(scenario), r))
-        f1, y1, _ = simulate.simulate(params, spec, first, k1)
-        f2, y2, _ = simulate.simulate(after, spec, T - first, k2)
+        k1, k2, k3 = jax.random.split(key_for(48, TEST, BREAK_SCENARIOS.index(scenario), r), 3)
+        f1, y1, s1 = simulate.simulate(params, spec, first, k1)
+        start = jax.random.categorical(k3, jnp.log(after.A)[s1[-1]])  # the chain continues
+        f2, y2, _ = simulate.simulate(after, spec, T - first, k2, first_state=start)
         f, y = jnp.concatenate([f1, f2]), jnp.concatenate([y1, y2])
         if scenario == "shift at the first event":
             bump = jnp.where(jnp.arange(T) >= first, 0.15 * f[:, 0], 0.0)
@@ -637,11 +721,14 @@ def break_rates(scenario: str) -> dict[str, float]:
         panel = PanelArrays(
             dates, np.asarray(f), np.asarray(y), np.zeros(T, bool), factors, tickers
         )
-        table = diagnostics.composition_breaks(panel, events, path)
+        table = diagnostics.composition_breaks(panel, events, path, placebo=False)
         for name, (ticker, event) in tests.items():
             row = table[(table["ticker"] == ticker) & (table["event"] == event)].iloc[0]
-            rejected[name] += bool(row["p_value"] <= 0.05)
-    return {name: count / BREAK_PANELS for name, count in rejected.items()}
+            if row["identified"]:
+                identified[name] += 1
+                rejected[name] += bool(row["p_value"] <= 0.05)
+    print(f"T48 {scenario}: events identified in {identified} of {BREAK_PANELS} panels")
+    return {name: rejected[name] / max(identified[name], 1) for name in tests}
 
 
 @pytest.mark.slow

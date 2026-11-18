@@ -156,6 +156,7 @@ Files: `evaluation/forecast.py`, `evaluation/calibration.py`, `evaluation/betas.
 - [x] **V3** Beta paths, the rolling OLS loading and the path comparison (SPEC 5.6, 5.7, 8.7).
 - [x] **V4** `rq1_table`: primary contrasts with difference and equivalence tests, classes and exclusion bounds; the level tests of β < 1; the log dispersion ratio; the secondary family with BH (SPEC 5.10, 7.8, 8.8). Then `k_sensitivity`: the same statistics with their standard errors, without decisions, for every certified full-sample fit with the link of `M_A` and K ≥ 2. Tests T47 and T50.
 - [ ] **V5** Regime diagnostics, episodes (including those outside the sample), the regime-source diagnostic, the composition-break tests (one regression per ticker holding the shifts of every event that lists it, on the factor-only regime path of the regime-source HMM), and the coherence check (SPEC 8.9, 8.10). Tests T46 and T48 (slow).
+- [x] **V5a** Amendment A2 (2026-11-18, SPEC 8.9, 9.5, 11, 14): the composition-break regressions become descriptive, with placebo days as context (`placebo_reject_share`, `placebo_percentile`); unidentified shifts are listed, not fitted; a pooled block under 30 days joins the largest block; `simulate(first_state=...)` lets T48 continue the regime chain across the event. Tests written first: T48 additions, `first_state`.
 - [x] **V6** `calibration`: marginal PITs from every forecaster, Kupiec coverage and Ljung–Box on squared PIT z-scores (SPEC 8.6). Test T41.
 - [ ] **V7** `run.evaluate` behind the CLI; real run.
 
