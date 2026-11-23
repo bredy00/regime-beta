@@ -932,6 +932,7 @@ The evaluation layer only sees this protocol, so later stages add forecasters wi
 | `oos/scores.parquet` | date, forecaster, CS, JS |
 | `oos/tests.csv` | family (primary or secondary), forecaster A, forecaster B, mean difference, EWC t and p, SB p, decision p, Holm-adjusted p for the primary family, Newey–West t and p, influence share, episode-excluded p |
 | `oos/calibration.csv` | forecaster, ticker, n, interval level, coverage, days outside, Kupiec p, Ljung–Box lags, statistic and p |
+| `oos/candidates.csv` | model, K, scale link, test days, mean conditional and joint log score per test day of the candidate's train fit, frozen, as `hmm_frozen` (8.1, 8.3, 8.11; reported next to BIC) |
 | `tables.md` | the Markdown tables of the README |
 
 `{model}` is the model id, for example `k3_shared`.

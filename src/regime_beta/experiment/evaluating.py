@@ -86,6 +86,32 @@ def forecasts(
     return scores, tests, calib, found, info
 
 
+def candidate_scores(
+    cfg: Config, arrays: PanelArrays, table: pd.DataFrame, records: dict[str, dict]
+) -> pd.DataFrame:
+    """Rows of oos/candidates.csv: the out-of-sample score of every candidate reported next
+    to BIC (SPEC 8.1, 8.11). Each candidate's train fit, frozen, scores the test days with one
+    forward pass, as hmm_frozen does (SPEC 8.3): mean conditional and joint log score per
+    day. Reporting only; no decision uses it."""
+    rows = []
+    for model in sorted(set(table.loc[table["sample"] == "train", "model"])):
+        if model not in records:
+            continue
+        fit = fitting.load_fit(cfg, records[model], model, arrays, "train")[0]
+        fc = forecast.HMMForecaster(model, fit.spec, [(arrays.n_train, arrays.T, fit.params)])
+        cs = fc.conditional_scores(arrays)[arrays.n_train :]
+        js = fc.joint_scores(arrays)[arrays.n_train :]
+        rows.append(
+            {"model": model, "K": fit.spec.K, "scale_link": fit.spec.scale_link,
+             "n": int(np.isfinite(cs).sum()), "mean_cs": float(np.nanmean(cs)),
+             "mean_js": float(np.nanmean(js))}
+        )  # fmt: skip
+    frame = pd.DataFrame(rows, columns=["model", "K", "scale_link", "n", "mean_cs", "mean_js"])
+    for column in ("model", "scale_link"):
+        frame[column] = frame[column].astype("string")
+    return frame
+
+
 def _agreement(estimates: pd.DataFrame) -> dict[str, Any]:
     """se_rob / se_obs (and se_obs / se_boot when bootstrapped) over loadings (SPEC 7.7)."""
     load = estimates[estimates["quantity"] == "beta_ff"]

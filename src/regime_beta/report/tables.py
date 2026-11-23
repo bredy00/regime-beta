@@ -10,6 +10,7 @@ import pandas as pd
 
 from regime_beta.config import Config
 from regime_beta.core.stats import round_to_se
+from regime_beta.evaluation import selection
 from regime_beta.experiment import artifacts
 from regime_beta.experiment.evaluating import analysis_or_fallback
 
@@ -86,7 +87,54 @@ def selection_section(table: pd.DataFrame) -> list[str]:
             "reason": table["reason"].fillna(""),
         }
     )
-    return ["## Model selection (SPEC 8.1)", "", markdown(rows), ""]
+    return ["## Model selection (SPEC 8.1)", "", markdown(rows), "", *strength_lines(table), ""]
+
+
+def strength_lines(table: pd.DataFrame) -> list[str]:
+    """Per sample, BIC's choice against the eligible runner-up with the Kass and Raftery (1995)
+    label, and whether the BIC minimum over all certified fits is ineligible (SPEC 8.1)."""
+    lines = []
+    for sample in dict.fromkeys(table["sample"]):
+        part = table[table["sample"] == sample].sort_values("bic")
+        eligible = part[part["eligible"].astype(bool)]
+        if not len(eligible):
+            continue
+        star = str(eligible["model"].iloc[0])
+        if len(eligible) > 1:
+            delta = float(eligible["bic"].iloc[1] - eligible["bic"].iloc[0])
+            text = (
+                f"- {sample}: `{star}` over `{eligible['model'].iloc[1]}` by {delta:.1f} BIC "
+                f"points: {selection.evidence_label(delta)} (Kass and Raftery 1995)."
+            )
+        else:
+            text = f"- {sample}: `{star}`, the only eligible fit."
+        certified = part[part["certified"].astype(bool)]
+        if len(certified) and str(certified["model"].iloc[0]) != star:
+            text += (
+                f" The BIC minimum over all certified fits, `{certified['model'].iloc[0]}`, "
+                "is not eligible."
+            )
+        lines.append(text)
+    return lines
+
+
+def candidates_section(cands: pd.DataFrame) -> list[str]:
+    """Out-of-sample scores by candidate (SPEC 8.1, 8.11): each candidate's train fit, frozen,
+    scored on the test days as hmm_frozen is. Reported next to BIC; no decisions."""
+    rows = pd.DataFrame(
+        {
+            "model": cands["model"],
+            "test days": cands["n"],
+            "mean conditional score": [f"{v:.3f}" for v in cands["mean_cs"]],
+            "mean joint score": [f"{v:.3f}" for v in cands["mean_js"]],
+        }
+    )
+    title = "## Out-of-sample scores by candidate (SPEC 8.1, 8.11; no decisions)"
+    note = (
+        "Nats per test day: the candidates' train fits, frozen, scored on the test days as "
+        "`hmm_frozen` is (SPEC 8.3)."
+    )
+    return [title, "", note, "", markdown(rows), ""]
 
 
 def rq1_section(model: str, rq1: pd.DataFrame) -> list[str]:
@@ -161,7 +209,28 @@ def calibration_section(calib: pd.DataFrame) -> list[str]:
     return ["## Calibration (SPEC 8.6; no decisions)", "", markdown(rows), ""]
 
 
+MIN_EVENT_DAYS = 250  # an event needs this many days on each side (SPEC 8.9)
+PRIMARY_TICKERS = ("XLU", "XLP", "XLV")  # the RQ1 primary family (SPEC 8.11)
+ROBUSTNESS = (
+    "ablation_beta_only", "ablation_diag", "ablation_gaussian", "robust_shrinkage",
+    "robust_start_2019", "robust_three_factors", "robust_pre_2023",
+)  # the shipped robustness and ablation experiments (SPEC 9.7)  # fmt: skip
+
+
+def _shift_cell(value: float, before: int, after: int) -> str:
+    if math.isfinite(value):
+        return f"{value:.3f}"
+    outside = min(before, after) < MIN_EVENT_DAYS
+    return "outside the sample" if outside else "not identified"
+
+
 def breaks_section(breaks: pd.DataFrame) -> list[str]:
+    """Composition breaks with the placebo context of amendment A2: descriptive, no decision.
+    Each event's p-value is read against its sector's placebo rejection share; the percentile
+    is never a p-value."""
+    n_placebo = breaks.get("n_placebo", pd.Series(0, index=breaks.index))
+    share = breaks.get("placebo_reject_share", pd.Series(math.nan, index=breaks.index))
+    pct = breaks.get("placebo_percentile", pd.Series(math.nan, index=breaks.index))
     rows = pd.DataFrame(
         {
             "event": breaks["event"],
@@ -170,15 +239,80 @@ def breaks_section(breaks: pd.DataFrame) -> list[str]:
                 f"{a} / {b}" for a, b in zip(breaks["n_before"], breaks["n_after"], strict=True)
             ],
             "shift in market loading": [
-                f"{v:.3f}" if math.isfinite(v) else "outside the sample"
-                for v in breaks["shift_market_loading"]
+                _shift_cell(v, a, b)
+                for v, a, b in zip(
+                    breaks["shift_market_loading"],
+                    breaks["n_before"],
+                    breaks["n_after"],
+                    strict=True,
+                )
             ],
             "Wald F": [f"{v:.2f}" if math.isfinite(v) else "-" for v in breaks["wald_f"]],
             "p": [format_p(v) for v in breaks["p_value"]],
             "BH p": [format_p(v) for v in breaks["p_bh"]],
+            "placebo days rejecting at 5%": [
+                f"{s:.0%} of {int(n)}" if n > 0 and math.isfinite(s) else "-"
+                for s, n in zip(share, n_placebo, strict=True)
+            ],
+            "event percentile among placebo days": [
+                f"{v:.3f}" if math.isfinite(v) else "-" for v in pct
+            ],
         }
     )
-    return ["## Composition breaks (SPEC 8.9; no decisions)", "", markdown(rows), ""]
+    note = (
+        "Descriptive (amendment A2). Read each event's p-value against the share of ordinary "
+        "(placebo) days on which the same test rejects at 5% for that sector; the percentile "
+        "places the event's statistic among those days and is never a p-value."
+    )
+    return ["## Composition breaks (SPEC 8.9, A2; no decisions)", "", note, "", markdown(rows), ""]
+
+
+def robustness_section(root: Path, cfg: Config) -> list[str]:
+    """Side by side for every experiment with results under root (default first, then SPEC
+    9.7's order): BIC's choice, the analysis model, the RQ1 primary contrasts with their
+    classes and the RQ3 primary differences (SPEC 8.11: reported, no decisions). PLAN R2."""
+    rows = []
+    for name in ("default", *ROBUSTNESS):
+        path = root / name / "selection.csv"
+        if not path.exists():
+            continue
+        table = artifacts.read_csv(path)
+        full = table[table["sample"] == "full"]
+        star = full.loc[full["selected"].astype(bool), "model"]
+        model, exploratory = analysis_or_fallback(table, "full", cfg)
+        row = {
+            "experiment": name,
+            "BIC choice": str(star.iloc[0]) if len(star) else "-",
+            "analysis model": (model or "-") + (" (exploratory)" if exploratory else ""),
+        }
+        rq1_path = root / name / str(model) / "rq1.csv"
+        rq1 = artifacts.read_csv(rq1_path) if model and rq1_path.exists() else None
+        for ticker in PRIMARY_TICKERS:
+            cell = "-"
+            if rq1 is not None:
+                hit = rq1[
+                    (rq1["family"] == "primary") & (rq1["quantity"] == "delta_capm")
+                    & (rq1["ticker"] == ticker)
+                ]  # fmt: skip
+                if len(hit):
+                    r = hit.iloc[0]
+                    cell = f"{format_estimate(r['estimate'], r['se_rob'])}, {r['classification']}"
+            row[f"Delta_CAPM {ticker}"] = cell
+        tests_path = root / name / "oos" / "tests.csv"
+        tests = artifacts.read_csv(tests_path) if tests_path.exists() else None
+        for other in ("ols126_t", "static_rolling"):
+            cell = "-"
+            if tests is not None:
+                hit = tests[(tests["family"] == "primary") & (tests["forecaster_b"] == other)]
+                if len(hit):
+                    r = hit.iloc[0]
+                    cell = f"{r['mean_diff']:.2f} (p {format_p(r['p_adjusted'])})"
+            row[f"RQ3 hmm_rolling vs {other}"] = cell
+        rows.append(row)
+    if not rows:
+        return []
+    title = "## Robustness and ablations (SPEC 8.11, 9.7; side by side, no decisions)"
+    return [title, "", markdown(pd.DataFrame(rows)), ""]
 
 
 def make_tables(cfg: Config) -> Path:
@@ -191,6 +325,8 @@ def make_tables(cfg: Config) -> Path:
     table = artifacts.read_csv(out / "selection.csv")
     lines = [f"# Tables for experiment {cfg.name}", ""]
     lines += selection_section(table)
+    if (out / "oos" / "candidates.csv").exists():
+        lines += candidates_section(artifacts.read_csv(out / "oos" / "candidates.csv"))
     model = report_model(cfg, table)
     if model and (out / model / "rq1.csv").exists():
         lines += rq1_section(model, artifacts.read_csv(out / model / "rq1.csv"))
@@ -217,4 +353,8 @@ def make_tables(cfg: Config) -> Path:
             lines += ["## Coherence check (SPEC 8.10)", "", markdown(rows), ""]
     path = out / "tables.md"
     artifacts.write_text(path, "\n".join(lines) + "\n")
+    if cfg.name == "default":  # one robustness table for the README, outside every checksum
+        section = robustness_section(out.parent, cfg)
+        if section:
+            artifacts.write_text(out.parent / "robustness.md", "\n".join(section) + "\n")
     return path

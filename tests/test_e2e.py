@@ -5,9 +5,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pandas as pd
+import pytest
 from helpers import smoke_config, write_synthetic_panel
 
 from regime_beta.experiment import artifacts, run
+from regime_beta.experiment.evaluating import analysis_or_fallback
 from regime_beta.experiment.schemas import CSV_COLUMNS, JSON_KEYS, validate_frame, validate_keys
 
 
@@ -41,10 +44,21 @@ def test_the_pipeline_runs_offline_and_reproduces(tmp_path: Path) -> None:  # T3
             ), path
     expected = (
         "selection.csv", "k_sensitivity.csv", "composition_breaks.csv", "manifest.json",
-        "oos/tests.csv", "oos/calibration.csv", "oos/scores.parquet", "tables.md",
+        "oos/tests.csv", "oos/calibration.csv", "oos/scores.parquet", "oos/candidates.csv",
+        "tables.md",
     )  # fmt: skip
     for name in expected:
         assert (out / name).exists(), name
+    # a candidate's out-of-sample score is hmm_frozen's when the candidate is M_A_train
+    table = artifacts.read_csv(out / "selection.csv")
+    m_train = analysis_or_fallback(table, "train", cfg)[0]
+    cands = artifacts.read_csv(out / "oos" / "candidates.csv")
+    scores = pd.read_parquet(out / "oos" / "scores.parquet")
+    frozen = scores.loc[scores["forecaster"] == "hmm_frozen", "CS"]
+    assert m_train in set(cands["model"]) and len(frozen)
+    row = cands[cands["model"] == m_train].iloc[0]
+    assert row["n"] == len(frozen) and row["mean_cs"] == pytest.approx(frozen.mean(), rel=1e-12)
+    assert "BIC points" in (out / "tables.md").read_text(encoding="ascii")
     assert "timings.json" not in first
     assert any(cfg.figures_dir.glob("*.png"))
     second = run_all(cfg)

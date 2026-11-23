@@ -164,7 +164,9 @@ def pit_histograms(cfg: Config, pits: pd.DataFrame) -> Figure:
     return fig
 
 
-def model_criteria(table: pd.DataFrame, scores: pd.DataFrame | None) -> Figure:
+def model_criteria(table: pd.DataFrame, candidates: pd.DataFrame | None) -> Figure:
+    """BIC, AIC, ICL and out-of-sample score by model (SPEC 13): the candidates' train fits,
+    frozen, scored on the test days (oos/candidates.csv)."""
     full = table[table["sample"] == "full"]
     fig = Figure(figsize=(10, 4))
     ax = fig.add_subplot(1, 2, 1)
@@ -173,12 +175,11 @@ def model_criteria(table: pd.DataFrame, scores: pd.DataFrame | None) -> Figure:
     ax.tick_params(axis="x", labelrotation=45, labelsize=7)
     ax.legend(fontsize=7)
     ax.set_title("Information criteria, full sample")
-    if scores is not None:
+    if candidates is not None and len(candidates):
         ax2 = fig.add_subplot(1, 2, 2)
-        means = scores.groupby("forecaster", sort=True)["CS"].mean()
-        ax2.bar(means.index, means.to_numpy())
+        ax2.bar(candidates["model"], candidates["mean_cs"])
         ax2.tick_params(axis="x", labelrotation=45, labelsize=7)
-        ax2.set_title("Mean out-of-sample score (nats per day)")
+        ax2.set_title("Out-of-sample score by model (nats per test day)")
     return fig
 
 
@@ -246,8 +247,9 @@ def make_figures(cfg: Config) -> list[Path]:
         return _strings(reader(path)) if path.exists() else None
 
     scores = read(out / "oos" / "scores.parquet", pd.read_parquet)
+    candidates = read(out / "oos" / "candidates.csv", artifacts.read_csv)
     jobs: list[tuple[str, Callable[[], Figure] | None]] = [
-        ("model_criteria.png", lambda: model_criteria(table, scores)),
+        ("model_criteria.png", lambda: model_criteria(table, candidates)),
     ]
     tests = read(out / "oos" / "tests.csv", artifacts.read_csv)
     if scores is not None and tests is not None:

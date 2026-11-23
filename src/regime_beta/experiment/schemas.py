@@ -58,6 +58,10 @@ CSV_COLUMNS: dict[str, dict[str, str]] = {
         "analysis": "bool", "family": "str", "ticker": "str", "quantity": "str",
         "estimate": "float", "se_obs": "float", "se_rob": "float", "df_rob": "int",
     },
+    "oos/candidates.csv": {
+        "model": "str", "K": "int", "scale_link": "str", "n": "int", "mean_cs": "float",
+        "mean_js": "float",
+    },
     "oos/calibration.csv": {
         "forecaster": "str", "ticker": "str", "n": "int", "level": "float", "coverage": "float",
         "n_outside": "int", "p_kupiec": "float", "lb_lags": "int", "lb_stat": "float",

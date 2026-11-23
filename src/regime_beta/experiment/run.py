@@ -205,6 +205,9 @@ def evaluate(cfg: Config) -> Path:
     artifacts.write_parquet(out / "oos" / "scores.parquet", scores)
     artifacts.write_csv(out / "oos" / "tests.csv", tests)
     artifacts.write_csv(out / "oos" / "calibration.csv", calib)
+    artifacts.write_csv(
+        out / "oos" / "candidates.csv", evaluating.candidate_scores(cfg, arrays, table, records)
+    )
     artifacts.write_parquet(
         out / "oos" / "pits.parquet", evaluating.pit_frame(arrays, info["pits"])
     )
