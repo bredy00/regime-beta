@@ -21,7 +21,12 @@ from regime_beta.inference import bootstrap as boot
 from regime_beta.inference import em, information, robust
 from regime_beta.inference.em import Certificate, FitResult, day_mask
 from regime_beta.model import moments
-from regime_beta.model.likelihood import PooledScale, emission_logdens, masked_data
+from regime_beta.model.likelihood import (
+    PooledScale,
+    emission_logdens,
+    masked_data,
+    pooled_scale,
+)
 from regime_beta.model.params import FreeMask, coordinate_names, from_json, n_params, to_json
 from regime_beta.model.spec import ModelSpec
 
@@ -73,9 +78,7 @@ def fit_models(
                 fits[(model, sample)] = fit
                 pooled[(model, sample)] = prior
                 if k == 1:
-                    sigma0 = PooledScale(
-                        sigma_f=fit.params.sigma_f[0], sigma_e=fit.params.sigma_e[0]
-                    )
+                    sigma0 = pooled_scale(fit.params, spec)
                 previous = fit
     return fits, pooled
 

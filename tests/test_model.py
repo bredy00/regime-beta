@@ -262,6 +262,30 @@ def test_penalty_matches_the_formula() -> None:
         likelihood.penalty(params, spec, None)
 
 
+@pytest.mark.parametrize("name", list(CONFIGURATIONS))
+def test_pooled_scale_comes_from_the_single_regime_fit(name: str) -> None:
+    # Sigma_0 of SPEC 4.4; ablation_beta_only once failed here, indexing the empty sigma_f
+    single = ModelSpec(K=1, N=3, F=2, **CONFIGURATIONS[name])  # type: ignore[arg-type]
+    p1 = random_params(single, seed=57)
+    sigma0 = likelihood.pooled_scale(p1, single)
+    assert np.array_equal(np.asarray(sigma0.sigma_e), np.asarray(p1.sigma_e)[0])
+    if single.factor_block:
+        assert np.array_equal(np.asarray(sigma0.sigma_f), np.asarray(p1.sigma_f)[0])
+    else:  # the field stays empty, as in every Params of this configuration
+        assert np.asarray(sigma0.sigma_f).size == 0
+    spec = ModelSpec(
+        K=2,
+        N=3,
+        F=2,
+        cov_prior_days=10.0,
+        **CONFIGURATIONS[name],  # type: ignore[arg-type]
+    )
+    params = random_params(spec, seed=58)
+    assert np.isfinite(float(likelihood.penalty(params, spec, sigma0)))
+    with pytest.raises(ValueError, match="K = 1"):
+        likelihood.pooled_scale(params, spec)
+
+
 @pytest.mark.parametrize("link", ["independent", "shared"])
 def test_objective_gradient_matches_richardson_differences(link: str) -> None:  # T17
     spec = ModelSpec(K=2, N=3, F=2, scale_link=link, cov_prior_days=5.0)

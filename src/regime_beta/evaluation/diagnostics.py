@@ -21,7 +21,7 @@ from regime_beta.core.stats import benjamini_hochberg
 from regime_beta.core.student_t import logpdf_t, t_weights, update_nu
 from regime_beta.inference.em import XI_FLOOR, FitResult, day_mask, init_candidates
 from regime_beta.model.likelihood import emission_logdens, masked_data
-from regime_beta.model.moments import capm_beta, static_moments
+from regime_beta.model.moments import capm_beta, factor_moments, static_moments
 from regime_beta.model.spec import ModelSpec
 
 MIN_EVENT_DAYS = 250  # days needed on each side of a composition event (SPEC 8.9)
@@ -410,11 +410,30 @@ def composition_breaks(
     return frame
 
 
-def coherence(fit_k: FitResult, fit_1: FitResult, tickers: tuple[str, ...] = ()) -> pd.DataFrame:
+def _sample_factor_moments(fit: FitResult, F: jax.Array) -> tuple[jax.Array, jax.Array]:
+    """The gamma-weighted regime factor means and covariances of SPEC 5.9 on the fit's days."""
+    T = F.shape[0]
+    mask = day_mask(T, int(fit.diagnostics.get("n_days", T)))
+    return factor_moments(fit.posterior.gamma, F, mask)
+
+
+def coherence(
+    fit_k: FitResult,
+    fit_1: FitResult,
+    tickers: tuple[str, ...] = (),
+    F: jax.Array | np.ndarray | None = None,
+) -> pd.DataFrame:
     """Implied static CAPM betas of M_star against the K = 1 betas with the same scale link
-    (SPEC 8.10). PLAN V5."""
-    static = np.asarray(static_moments(fit_k.params, fit_k.spec).capm_beta)
-    single = np.asarray(capm_beta(fit_1.params, fit_1.spec))[0]
+    (SPEC 8.10). Without the factor block both fits use the gamma-weighted factor moments of
+    SPEC 5.9 on their sample days, which needs the panel's factors F. PLAN V5."""
+    mu_k = v_k = v_1 = None
+    if not fit_k.spec.factor_block:
+        if F is None:
+            raise ValueError("without the factor block, coherence needs the factors F (SPEC 5.9)")
+        mu_k, v_k = _sample_factor_moments(fit_k, jnp.asarray(F))
+        v_1 = _sample_factor_moments(fit_1, jnp.asarray(F))[1]
+    static = np.asarray(static_moments(fit_k.params, fit_k.spec, mu=mu_k, V_f=v_k).capm_beta)
+    single = np.asarray(capm_beta(fit_1.params, fit_1.spec, v_1))[0]
     names = tickers or tuple(str(i) for i in range(static.size))
     return pd.DataFrame(
         {"ticker": list(names), "static_capm_beta": static, "k1_capm_beta": single,

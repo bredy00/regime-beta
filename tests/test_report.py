@@ -87,19 +87,23 @@ def test_robustness_section_reads_every_experiment(tmp_path, monkeypatch) -> Non
     for rel in frames:
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_text("")
+    (tmp_path / "default" / "k3_shared" / "bootstrap.json").write_text(
+        '{"excluded_share": 0.20760380190095049, "n_excluded": 415}', encoding="ascii"
+    )
     monkeypatch.setattr(
         tables.artifacts, "read_csv",
         lambda path: frames[Path(path).relative_to(tmp_path).as_posix()],
     )  # fmt: skip
     text = "\n".join(tables.robustness_section(tmp_path, load_config("configs/default.toml")))
+    assert "| bootstrap replicates excluded |" in text
     assert (
-        "| default | k3_shared | k3_shared | 0.18 (0.12), inconclusive | "
+        "| default | k3_shared | k3_shared | 21% | 0.18 (0.12), inconclusive | "
         "0.277 (0.077), meaningful difference | 0.195 (0.069), meaningful difference | "
         "-0.72 (p < 0.001) | 0.78 (p < 0.001) |"
     ) in text
-    assert (
-        "| robust_pre_2023 | k3_independent | k3_independent | 0.18 (0.12), inconclusive | " in text
-    )
+    assert (  # no bootstrap artifact there
+        "| robust_pre_2023 | k3_independent | k3_independent | - | 0.18 (0.12), inconclusive | "
+    ) in text
     assert "| robust_pre_2023 |" in text and text.count("| - | - |") == 1  # no RQ3 artifacts there
     assert "ablation_diag" not in text  # experiments without results are left out
 

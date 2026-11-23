@@ -23,7 +23,13 @@ from regime_beta.core.keys import ROLLING, TEST, key_for
 from regime_beta.core.stats import ScoreTest, equal_score_test, holm
 from regime_beta.inference import em
 from regime_beta.inference.em import FitResult
-from regime_beta.model.likelihood import PooledScale, emission_logdens, masked_data, posterior
+from regime_beta.model.likelihood import (
+    PooledScale,
+    emission_logdens,
+    masked_data,
+    pooled_scale,
+    posterior,
+)
 from regime_beta.model.params import Params
 from regime_beta.model.spec import ModelSpec
 
@@ -311,6 +317,7 @@ def build_forecasters(
     train_fits: Mapping[str, FitResult],
     m_train: str | None,
     exploratory: bool = False,
+    nu: float | None = None,
 ) -> list[Forecaster]:
     """The forecasters of SPEC 8.3 for M_A_train, the analysis model on train (SPEC 8.1). When
     there is none (only possible with min_regimes = 1), the regime forecasters use the eligible
@@ -321,21 +328,23 @@ def build_forecasters(
     previous origin's parameters (SPEC 8.4). PLAN V1, T28.
 
     train_fits maps model ids to train fits: m_train (the analysis or exploratory model, None
-    for neither), the K = 1 fit of its link, and k1_independent, whose nu_e[0] is the nu of the
-    rolling t forecaster."""
+    for neither) and the K = 1 fit of its link. nu is the nu of the rolling t forecaster,
+    nu_e of the K = 1 train fit with independent t scales; when it is None, train_fits must
+    hold that fit as k1_independent."""
     W = cfg.evaluation.rolling_window
     out: list[Forecaster] = []
     if m_train is not None:
         fit = train_fits[m_train]
         static = train_fits[f"k1_{fit.spec.scale_link}"]
-        sigma0 = PooledScale(sigma_f=static.params.sigma_f[0], sigma_e=static.params.sigma_e[0])
+        sigma0 = pooled_scale(static.params, static.spec)
         prior = sigma0 if fit.spec.cov_prior_days > 0 else None
         frozen = [(panel.n_train, panel.T, fit.params)]
         record = [_certificate_record(panel.n_train, panel.T, fit, False)]
         out.append(HMMForecaster("hmm_frozen", fit.spec, frozen, record, exploratory))
         out.append(rolling_hmm("hmm_rolling", cfg, panel, fit, prior, exploratory))
         out.append(rolling_hmm("static_rolling", cfg, panel, static, None, exploratory))
-    nu = float(np.asarray(train_fits["k1_independent"].params.nu_e)[0])
+    if nu is None:
+        nu = float(np.asarray(train_fits["k1_independent"].params.nu_e)[0])
     out.append(OLSForecaster(f"ols{W}_gauss", W, None))
     out.append(OLSForecaster(f"ols{W}_t", W, nu))
     return out

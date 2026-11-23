@@ -44,8 +44,17 @@ class Predictive(NamedTuple):
 class PooledScale(NamedTuple):
     """Sigma_0 of SPEC 4.4: the scale matrices of the K = 1 fit on the same sample."""
 
-    sigma_f: jax.Array  # (F, F)
+    sigma_f: jax.Array  # (F, F); the empty field of Params without the factor block
     sigma_e: jax.Array  # (N, N)
+
+
+def pooled_scale(params: Params, spec: ModelSpec) -> PooledScale:
+    """Sigma_0 from the parameters of a K = 1 fit. Without the factor block sigma_f stays the
+    empty field it is in every Params of that configuration; the penalty never reads it."""
+    if spec.K != 1:
+        raise ValueError(f"Sigma_0 comes from the K = 1 fit, not from K = {spec.K} (SPEC 4.4)")
+    sigma_f = params.sigma_f[0] if spec.factor_block else params.sigma_f
+    return PooledScale(sigma_f=sigma_f, sigma_e=params.sigma_e[0])
 
 
 def design(F: jax.Array) -> jax.Array:

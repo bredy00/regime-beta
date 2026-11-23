@@ -580,6 +580,26 @@ def test_regime_diagnostics_episodes_and_coherence() -> None:
     ]
 
 
+def test_coherence_without_the_factor_block_uses_the_factor_moments() -> None:
+    # SPEC 8.10 with the gamma-weighted factor moments of SPEC 5.9 (ablation_beta_only once
+    # failed here: the static moments need V_f and mu, which this model does not have)
+    full = ModelSpec(K=2, N=3, F=2)
+    f, y, _ = simulate.simulate(random_params(full, seed=202), full, 300, key_for(202, TEST, 1))
+    spec = ModelSpec(K=2, N=3, F=2, factor_block=False)
+    single = ModelSpec(K=1, N=3, F=2, factor_block=False)
+    days = {"n_days": 300}
+    fit = em.fit_result(random_params(spec, seed=203), f, y, jnp.ones(300), spec, None, days)
+    one = em.fit_result(random_params(single, seed=204), f, y, jnp.ones(300), single, None, days)
+    with pytest.raises(ValueError, match="factors"):
+        diagnostics.coherence(fit, one, ("a", "b", "c"))
+    check = diagnostics.coherence(fit, one, ("a", "b", "c"), f)
+    mu, v_f = moments.factor_moments(fit.posterior.gamma, f)
+    static = moments.static_moments(fit.params, spec, mu=mu, V_f=v_f).capm_beta
+    assert np.allclose(check["static_capm_beta"], np.asarray(static), rtol=1e-12)
+    itself = diagnostics.coherence(one, one, ("a", "b", "c"), f)  # one regime: no difference
+    assert np.allclose(itself["difference"], 0.0, atol=1e-12)
+
+
 @pytest.mark.slow
 def test_the_regime_source_tells_market_states_from_beta_regimes() -> None:  # T46
     # Five factors, as in the real panel and the designs of Appendix C, with the market

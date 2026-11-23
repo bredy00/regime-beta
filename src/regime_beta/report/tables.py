@@ -269,8 +269,9 @@ def breaks_section(breaks: pd.DataFrame) -> list[str]:
 
 def robustness_section(root: Path, cfg: Config) -> list[str]:
     """Side by side for every experiment with results under root (default first, then SPEC
-    9.7's order): BIC's choice, the analysis model, the RQ1 primary contrasts with their
-    classes and the RQ3 primary differences (SPEC 8.11: reported, no decisions). PLAN R2."""
+    9.7's order): BIC's choice, the analysis model, the share of its bootstrap replicates
+    excluded (SPEC 7.4), the RQ1 primary contrasts with their classes and the RQ3 primary
+    differences (SPEC 8.11: reported, no decisions). PLAN R2."""
     rows = []
     for name in ("default", *ROBUSTNESS):
         path = root / name / "selection.csv"
@@ -280,10 +281,13 @@ def robustness_section(root: Path, cfg: Config) -> list[str]:
         full = table[table["sample"] == "full"]
         star = full.loc[full["selected"].astype(bool), "model"]
         model, exploratory = analysis_or_fallback(table, "full", cfg)
+        boot_path = root / name / str(model) / "bootstrap.json"
+        share = artifacts.read_json(boot_path)["excluded_share"] if boot_path.exists() else None
         row = {
             "experiment": name,
             "BIC choice": str(star.iloc[0]) if len(star) else "-",
             "analysis model": (model or "-") + (" (exploratory)" if exploratory else ""),
+            "bootstrap replicates excluded": "-" if share is None else f"{share:.0%}",
         }
         rq1_path = root / name / str(model) / "rq1.csv"
         rq1 = artifacts.read_csv(rq1_path) if model and rq1_path.exists() else None

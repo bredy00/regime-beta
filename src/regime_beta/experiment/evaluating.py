@@ -4,6 +4,7 @@ source, composition breaks and the coherence check, all from the fit and bootstr
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 from typing import Any
 
@@ -18,6 +19,7 @@ from regime_beta.experiment import artifacts, fitting
 from regime_beta.inference import bootstrap as boot
 from regime_beta.inference import em
 from regime_beta.inference.em import FitResult
+from regime_beta.model.spec import ModelSpec
 
 
 def analysis_or_fallback(table: pd.DataFrame, sample: str, cfg: Config) -> tuple[str | None, bool]:
@@ -34,19 +36,25 @@ def analysis_or_fallback(table: pd.DataFrame, sample: str, cfg: Config) -> tuple
 def _train_fits(
     cfg: Config, arrays: PanelArrays, records: dict[str, dict], models: list[str]
 ) -> dict[str, FitResult]:
-    fits = {m: fitting.load_fit(cfg, records[m], m, arrays, "train")[0] for m in models}
-    if "k1_independent" not in fits:  # nu of the rolling t benchmark (SPEC 8.3)
-        if "k1_independent" in records:
-            fits["k1_independent"] = fitting.load_fit(
-                cfg, records["k1_independent"], "k1_independent", arrays, "train"
-            )[0]
-        else:  # fitted for this purpose when independent scales are not a candidate
-            spec = fitting.spec_of(cfg, "k1_independent", arrays)
-            key = key_for(cfg.estimation.seed, INIT, 1, 0, 1)
-            fits["k1_independent"] = em.fit(
-                arrays, spec, cfg.estimation, key, n_days=arrays.n_train
-            )
-    return fits
+    """The train fits of models, and of k1_independent when it is a candidate (benchmark_nu)."""
+    extra = ["k1_independent"] if "k1_independent" in records else []
+    wanted = list(dict.fromkeys([*models, *extra]))
+    return {m: fitting.load_fit(cfg, records[m], m, arrays, "train")[0] for m in wanted}
+
+
+def benchmark_nu(cfg: Config, arrays: PanelArrays, fits: dict[str, FitResult]) -> float:
+    """nu of the rolling t benchmark (SPEC 8.3): nu_e of the K = 1 train fit with independent
+    scales. When that fit is not a candidate, or has no nu because the experiment's tails are
+    Gaussian, it is fitted for this purpose as SPEC 8.3 says: the experiment's K = 1 model with
+    independent t scales, on train, with that candidate's key. Under ablation_gaussian this is
+    exactly the default experiment's k1_independent train fit, so the benchmark is unchanged."""
+    single = fits.get("k1_independent")
+    if single is None or not single.spec.has_nu_e:
+        model = dataclasses.replace(cfg.model, scale_links=("independent",), tails="t")
+        spec = ModelSpec.from_config(model, 1, "independent", arrays.Y.shape[1], arrays.F.shape[1])
+        key = key_for(cfg.estimation.seed, INIT, 1, 0, 1)
+        single = em.fit(arrays, spec, cfg.estimation, key, n_days=arrays.n_train)
+    return float(np.asarray(single.params.nu_e)[0])
 
 
 def forecasts(
@@ -56,7 +64,8 @@ def forecasts(
     m_train, exploratory = analysis_or_fallback(table, "train", cfg)
     needed = [] if m_train is None else [m_train, f"k1_{parse_model_id(m_train)[1]}"]
     fits = _train_fits(cfg, arrays, records, needed)
-    found = forecast.build_forecasters(cfg, arrays, fits, m_train, exploratory)
+    nu = benchmark_nu(cfg, arrays, fits)
+    found = forecast.build_forecasters(cfg, arrays, fits, m_train, exploratory, nu)
     dates = pd.Series(arrays.dates.astype("datetime64[D]")).dt.strftime("%Y-%m-%d").to_numpy()
     frames = []
     for fc in found:
@@ -196,7 +205,7 @@ def evaluate_models(
         per_model[m_a]["regime_source"] = source
         single = f"k1_{fit.spec.scale_link}"
         if single in full:
-            check = diagnostics.coherence(fit, full[single], arrays.tickers)
+            check = diagnostics.coherence(fit, full[single], arrays.tickers, arrays.F)
             per_model[m_a]["coherence"] = check.to_dict("records")
     breaks = diagnostics.composition_breaks(arrays, ev.composition_events, factor_path)
     return {"m_a": m_a, "exploratory": exploratory, "rq1": rq1, "k_sensitivity": sens,
