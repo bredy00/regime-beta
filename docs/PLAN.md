@@ -174,8 +174,8 @@ Files: `report/figures.py`, `report/tables.py`, `core/stats.py` (`round_to_se`),
   3. validate every artifact against `experiment/schemas.py`;
   4. run everything again and compare checksums.
 - [x] **R1** The figures listed in SPEC 13 (PNG without the "Software" metadata), and `tables.md` with the precision rules of SPEC 8.12. Both are built from artifacts only; the report never refits anything.
-- [ ] **R2** Run the seven robustness and ablation experiments of SPEC 9.7, including `robust_pre_2023`, and build the robustness table.
-- [ ] **R3** README Results: every row of SPEC 8.11, the design analysis of SPEC 8.13 next to RQ1, RQ2 and RQ3, the K-sensitivity table next to RQ1, the composition-break results, the robustness table, two or three figures, the limitations of SPEC 14, and the `prereg-v7` tag with its commit hash and the commit that recorded the data vintage.
+- [x] **R2** Run the seven robustness and ablation experiments of SPEC 9.7, including `robust_pre_2023`, and build the robustness table.
+- [x] **R3** README Results: every row of SPEC 8.11, the design analysis of SPEC 8.13 next to RQ1, RQ2 and RQ3, the K-sensitivity table next to RQ1, the composition-break results, the robustness table, two or three figures, the limitations of SPEC 14, and the `prereg-v7` tag with its commit hash and the commit that recorded the data vintage.
 - [ ] **R4** `write_checksums`, `verify_checksums` and `regime-beta verify` (T37). Then:
   1. delete `results/` and `figures/`;
   2. run `uv run regime-beta all` twice on the cached data;
