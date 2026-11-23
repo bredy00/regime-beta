@@ -10,7 +10,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pandas as pd
-from jax.scipy.linalg import cho_factor, cho_solve
+from jax.scipy.linalg import solve_triangular
 
 from regime_beta.config import EstimationConfig
 from regime_beta.core import hmm
@@ -90,11 +90,16 @@ def e_step(
 
 
 def weighted_least_squares(X: jax.Array, Y: jax.Array, w: jax.Array) -> jax.Array:
-    """B = (X'WX)^-1 X'WY for all N equations at once, by a Cholesky solve. With identical
-    regressors in every equation and one weight per day this is GLS for any residual scale
-    (SPEC 6.2, test T5)."""
-    xw = X * w[:, None]
-    return cho_solve(cho_factor(xw.T @ X, lower=True), xw.T @ Y)
+    """B = argmin_B sum_t w_t ||Y_t - X_t B||^2 for all N equations at once, by a QR
+    factorisation of sqrt(w) X and a triangular solve. With identical regressors in every
+    equation and one weight per day this is GLS for any residual scale (SPEC 6.2, test T5).
+
+    Not the normal equations: they square the condition number, and for a regime with about
+    as many effective days as coefficients their Cholesky solve missed the minimum by enough
+    to lower the EM objective (bootstrap of robust_pre_2023, 2026-11-23; test T7)."""
+    sw = jnp.sqrt(w)
+    q, r = jnp.linalg.qr(X * sw[:, None])
+    return solve_triangular(r, q.T @ (Y * sw[:, None]), lower=False)
 
 
 def _scales(

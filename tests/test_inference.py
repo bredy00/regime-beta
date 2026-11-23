@@ -57,6 +57,59 @@ def test_weighted_least_squares_is_gls_for_any_scale() -> None:  # T5
     assert np.allclose(res.x.reshape(n_f + 1, n_y), wls, atol=1e-5)
 
 
+def test_weighted_least_squares_reaches_the_minimum_with_few_heavy_days() -> None:  # T5
+    """A regime with about as many effective days as coefficients: six nearly collinear days
+    carry the weight. The normal equations square the condition number and miss the minimum
+    the M-step must reach (the EM descent of 2026-11-23)."""
+    days, n_y = 200, 11
+    f = np.array(draws(92, (days, 5), 1))
+    f[:6] = draws(92, (1, 5), 2) + 1e-7 * draws(92, (6, 5), 3)
+    x = np.hstack([np.ones((days, 1)), f])
+    y = np.asarray(draws(92, (days, n_y), 4))
+    w = np.full(days, 1e-14)
+    w[:6] = 1.0 + np.arange(6) / 10
+    sw = np.sqrt(w)
+    reference = np.linalg.lstsq(x * sw[:, None], y * sw[:, None], rcond=None)[0]
+
+    def ssr(b: np.ndarray) -> float:
+        return float(np.sum(w[:, None] * (y - x @ b) ** 2))
+
+    wls = np.asarray(em.weighted_least_squares(jnp.asarray(x), jnp.asarray(y), jnp.asarray(w)))
+    assert ssr(wls) <= ssr(reference) * (1.0 + 1e-10)
+
+
+def test_em_stays_monotone_on_the_replicate_that_lowered_it() -> None:  # T7
+    """Bootstrap replicate 1623 of robust_pre_2023's k2_shared never visits regime 0; its
+    refit squeezes regime 0 to about six effective days, where the normal-equation solve
+    lowered the objective 203 times in 413 iterations (2026-11-23)."""
+    from pathlib import Path
+
+    from regime_beta.core.keys import BOOTSTRAP
+    from regime_beta.inference.bootstrap import _simulate_batch
+    from regime_beta.model.params import from_json
+
+    record = json.loads(
+        (Path(__file__).parent / "fixtures" / "descent_case.json").read_text(encoding="ascii")
+    )
+    spec = ModelSpec.from_config(load_config("configs/default.toml").model, 2, "shared", 11, 5)
+    params = from_json(record["params"], spec)
+    key = key_for(record["seed"], BOOTSTRAP, spec.K, 1, record["replicate"])
+    f, y, states = _simulate_batch(params, key[None], None, spec=spec, days=record["days"])
+    f, y = f[0], y[0]
+    assert not np.any(np.asarray(states[0]) == 0)  # the replicate never visits regime 0
+    mask = jnp.ones(record["days"])
+    objectives = []
+    for _ in range(500):
+        params, obj = em.em_step(params, f, y, mask, None, spec)
+        objectives.append(float(obj))
+        if len(objectives) > 1 and abs(objectives[-1] - objectives[-2]) < 1e-10 * abs(
+            objectives[-2]
+        ):
+            break
+    objectives = np.array(objectives)
+    assert (np.diff(objectives) >= -1e-9 * np.abs(objectives[:-1])).all()
+
+
 @pytest.mark.parametrize("link", ["independent", "shared"])
 @pytest.mark.parametrize("prior_days", [0.0, 20.0])
 def test_em_never_lowers_the_penalised_objective(link: str, prior_days: float) -> None:  # T7
