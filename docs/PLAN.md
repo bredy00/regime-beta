@@ -128,13 +128,13 @@ Files: `inference/information.py`, `inference/robust.py`, `inference/bootstrap.p
 - [x] **I1** `observed_information`, `delta_method` and `conditional_se` (SPEC 7.1, 7.3, 7.6).
 - [x] **I2** `robust.scores` by `jax.jacfwd` of `predictive_logdens`, `influence`, and `robust_se` by EWC (SPEC 7.2). Tests T33, T44 and T34 (slow).
 - [x] **I3** `bootstrap`, `align_posterior`, `align_parameters`, `decide` with the exclusion bound, `decide_one_sided`, `classify` and `diagnostics` (SPEC 7.4, 7.5, 7.7, 7.8). Tests T19 (slow), T20, T36, T42 and the p-value parts of T47.
-- [ ] **I4** `answer_spread`, `selection_table`, `select` (eligible = certified, non-degenerate, reliable, answer-stable), `analysis_model` (`M_A` and `M_A_train` with `min_regimes` and the RQ1 gate), `exploratory_fallback` and `evidence_label` (SPEC 6.3, 8.1, 8.5, 8.11). Tests T38, T45, T49 and T31 (slow).
+- [x] **I4** `answer_spread`, `selection_table`, `select` (eligible = certified, non-degenerate, reliable, answer-stable), `analysis_model` (`M_A` and `M_A_train` with `min_regimes` and the RQ1 gate), `exploratory_fallback` and `evidence_label` (SPEC 6.3, 8.1, 8.5, 8.11). Tests T38, T45, T49 and T31 (slow).
 - [x] **I5** `artifacts`:
   - writers with `schema_version = 7`, 17-digit floats and LF endings;
   - `manifest.json` without times, plus `timings.json`;
   - `inputs/<step>.json` with the refusal rule (SPEC 9.5);
   - artifacts validated against `experiment/schemas.py` before writing.
-- [ ] **I6** `run.fit` and `run.bootstrap` behind the CLI, then the first real run.
+- [x] **I6** `run.fit` and `run.bootstrap` behind the CLI, then the first real run.
 
 Smoke expectations for the first real fit; if one fails, suspect a data or unit bug before believing anything:
 - the K = 1 market loadings all lie between 0.2 and 1.8, with XLU and XLP below XLK and XLY;
@@ -155,10 +155,10 @@ Files: `evaluation/forecast.py`, `evaluation/calibration.py`, `evaluation/betas.
 - [x] **V2** `compare`: EWC and stationary-bootstrap tests, decision p-value, Holm over the two primary pairs, Newey–West for continuity, influence share, episode-excluded p-value (SPEC 8.5).
 - [x] **V3** Beta paths, the rolling OLS loading and the path comparison (SPEC 5.6, 5.7, 8.7).
 - [x] **V4** `rq1_table`: primary contrasts with difference and equivalence tests, classes and exclusion bounds; the level tests of β < 1; the log dispersion ratio; the secondary family with BH (SPEC 5.10, 7.8, 8.8). Then `k_sensitivity`: the same statistics with their standard errors, without decisions, for every certified full-sample fit with the link of `M_A` and K ≥ 2. Tests T47 and T50.
-- [ ] **V5** Regime diagnostics, episodes (including those outside the sample), the regime-source diagnostic, the composition-break tests (one regression per ticker holding the shifts of every event that lists it, on the factor-only regime path of the regime-source HMM), and the coherence check (SPEC 8.9, 8.10). Tests T46 and T48 (slow).
+- [x] **V5** Regime diagnostics, episodes (including those outside the sample), the regime-source diagnostic, the composition-break tests (one regression per ticker holding the shifts of every event that lists it, on the factor-only regime path of the regime-source HMM), and the coherence check (SPEC 8.9, 8.10). Tests T46 and T48 (slow).
 - [x] **V5a** Amendment A2 (2026-11-18, SPEC 8.9, 9.5, 11, 14): the composition-break regressions become descriptive, with placebo days as context (`placebo_reject_share`, `placebo_percentile`); unidentified shifts are listed, not fitted; a pooled block under 30 days joins the largest block; `simulate(first_state=...)` lets T48 continue the regime chain across the event. Tests written first: T48 additions, `first_state`.
 - [x] **V6** `calibration`: marginal PITs from every forecaster, Kupiec coverage and Ljung–Box on squared PIT z-scores (SPEC 8.6). Test T41.
-- [ ] **V7** `run.evaluate` behind the CLI; real run.
+- [x] **V7** `run.evaluate` behind the CLI; real run.
 
 Done when: T28, T35, T41, T46, T47, T48 and T50 pass, and `results/default/` holds every artifact of SPEC 9.5.
 
