@@ -1,0 +1,62 @@
+{
+ "agreement": {
+  "misspecification": true,
+  "rob_obs_median": 1.3644834180526504
+ },
+ "app": [1.0],
+ "bootstrap": null,
+ "durations": {
+  "estimate": [Infinity],
+  "se_rob": []
+ },
+ "entropy": 0.0,
+ "episodes": [
+  {
+   "end": "2018-12-24",
+   "episode": "Q4 2018 sell-off",
+   "mean_smoothed": 1.0,
+   "n_days": 59,
+   "outside_sample": false,
+   "regime": 0,
+   "start": "2018-10-01",
+   "viterbi_share": 1.0
+  },
+  {
+   "end": "2020-03-23",
+   "episode": "COVID crash",
+   "mean_smoothed": 1.0,
+   "n_days": 23,
+   "outside_sample": false,
+   "regime": 0,
+   "start": "2020-02-20",
+   "viterbi_share": 1.0
+  },
+  {
+   "end": "2022-10-12",
+   "episode": "2022 bear market",
+   "mean_smoothed": 1.0,
+   "n_days": 195,
+   "outside_sample": false,
+   "regime": 0,
+   "start": "2022-01-04",
+   "viterbi_share": 1.0
+  },
+  {
+   "end": "2025-04-08",
+   "episode": "2025 tariff drawdown",
+   "mean_smoothed": 1.0,
+   "n_days": 34,
+   "outside_sample": false,
+   "regime": 0,
+   "start": "2025-02-20",
+   "viterbi_share": 1.0
+  }
+ ],
+ "model": "k1_shared",
+ "occupancy": [1989.0],
+ "optimum_sensitivity": [],
+ "regime_source": null,
+ "ridge_influence": 1.042542824306285e-05,
+ "schema_version": 7,
+ "viterbi_share": [1.0]
+}

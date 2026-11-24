@@ -1,0 +1,102 @@
+{
+ "agreement": {
+  "misspecification": true,
+  "rob_obs_median": 1.3662494611585143
+ },
+ "app": [0.99484150171231611, 0.99853462353193934],
+ "bootstrap": null,
+ "durations": {
+  "estimate": [370.8177374035397, 392.66665248439068],
+  "se_rob": [261.97215943011821, 236.80101432886207]
+ },
+ "entropy": 0.0048297733958455602,
+ "episodes": [
+  {
+   "end": "2018-12-24",
+   "episode": "Q4 2018 sell-off",
+   "mean_smoothed": 0.00011870615560503843,
+   "n_days": 59,
+   "outside_sample": false,
+   "regime": 0,
+   "start": "2018-10-01",
+   "viterbi_share": 0.0
+  },
+  {
+   "end": "2018-12-24",
+   "episode": "Q4 2018 sell-off",
+   "mean_smoothed": 0.99988129384439339,
+   "n_days": 59,
+   "outside_sample": false,
+   "regime": 1,
+   "start": "2018-10-01",
+   "viterbi_share": 1.0
+  },
+  {
+   "end": "2020-03-23",
+   "episode": "COVID crash",
+   "mean_smoothed": 2.24019391038752e-07,
+   "n_days": 23,
+   "outside_sample": false,
+   "regime": 0,
+   "start": "2020-02-20",
+   "viterbi_share": 0.0
+  },
+  {
+   "end": "2020-03-23",
+   "episode": "COVID crash",
+   "mean_smoothed": 0.99999977598060574,
+   "n_days": 23,
+   "outside_sample": false,
+   "regime": 1,
+   "start": "2020-02-20",
+   "viterbi_share": 1.0
+  },
+  {
+   "end": "2022-10-12",
+   "episode": "2022 bear market",
+   "mean_smoothed": 2.1861974022451385e-05,
+   "n_days": 195,
+   "outside_sample": false,
+   "regime": 0,
+   "start": "2022-01-04",
+   "viterbi_share": 0.0
+  },
+  {
+   "end": "2022-10-12",
+   "episode": "2022 bear market",
+   "mean_smoothed": 0.9999781380259728,
+   "n_days": 195,
+   "outside_sample": false,
+   "regime": 1,
+   "start": "2022-01-04",
+   "viterbi_share": 1.0
+  },
+  {
+   "end": "2025-04-08",
+   "episode": "2025 tariff drawdown",
+   "mean_smoothed": 0.87928536970323634,
+   "n_days": 34,
+   "outside_sample": false,
+   "regime": 0,
+   "start": "2025-02-20",
+   "viterbi_share": 0.88235294117647056
+  },
+  {
+   "end": "2025-04-08",
+   "episode": "2025 tariff drawdown",
+   "mean_smoothed": 0.12071463029676324,
+   "n_days": 34,
+   "outside_sample": false,
+   "regime": 1,
+   "start": "2025-02-20",
+   "viterbi_share": 0.11764705882352941
+  }
+ ],
+ "model": "k2_independent",
+ "occupancy": [776.75463536024392, 1212.2453646397514],
+ "optimum_sensitivity": [],
+ "regime_source": null,
+ "ridge_influence": 2.7633364702285571e-05,
+ "schema_version": 7,
+ "viterbi_share": [0.39165409753645047, 0.60834590246354947]
+}

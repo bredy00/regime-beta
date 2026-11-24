@@ -1,0 +1,308 @@
+{
+ "config": {
+  "data": {
+   "end": "2026-08-31",
+   "factors": ["Mkt-RF", "SMB", "HML", "RMW", "CMA"],
+   "french_url": "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/F-F_Research_Data_5_Factors_2x3_daily_CSV.zip",
+   "processed_dir": "data/processed",
+   "qa": {
+    "alignment_margin": 0.5,
+    "end_gap_days": 7,
+    "max_abs_return": 15.0,
+    "max_zero_run": 3,
+    "min_coverage": 0.94999999999999996,
+    "min_test_days": 250,
+    "min_train_days": 1000,
+    "rf_range": [-0.01, 0.10000000000000001]
+   },
+   "raw_dir": "data/raw",
+   "start": "2018-10-01",
+   "test_start": "2025-01-02",
+   "tickers": ["XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"]
+  },
+  "estimation": {
+   "bound_margin": 0.001,
+   "competitive_window": 5.0,
+   "distinct_tol": 0.01,
+   "em_max_iter": 5000,
+   "em_tol": 1e-10,
+   "grad_tol": 9.9999999999999995e-07,
+   "info_max_condition": 10000000000.0,
+   "init_persistence": 0.97999999999999998,
+   "max_condition": 10000000000.0,
+   "min_best_hits": 3,
+   "min_occupancy": 30.0,
+   "min_transition_count": 1.0,
+   "n_long": 8,
+   "n_short": 64,
+   "newton_gtol": 1.0000000000000001e-09,
+   "newton_max_steps": 5,
+   "polish_gtol": 1.0000000000000001e-09,
+   "polish_max_iter": 5000,
+   "seed": 20261021,
+   "short_iter": 25
+  },
+  "evaluation": {
+   "alpha": 0.050000000000000003,
+   "calibration_lags": 10,
+   "calibration_level": 0.97999999999999998,
+   "composition_events": [
+    {
+     "date": "2023-03-20",
+     "name": "GICS 2023 reclassification",
+     "tickers": ["XLF", "XLI", "XLK", "XLP", "XLY"]
+    },
+    {
+     "date": "2024-09-23",
+     "name": "Select Sector capping rule",
+     "tickers": ["XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"]
+    }
+   ],
+   "episodes": [
+    {
+     "end": "2018-12-24",
+     "name": "Q4 2018 sell-off",
+     "start": "2018-10-01"
+    },
+    {
+     "end": "2020-03-23",
+     "name": "COVID crash",
+     "start": "2020-02-20"
+    },
+    {
+     "end": "2022-10-12",
+     "name": "2022 bear market",
+     "start": "2022-01-04"
+    },
+    {
+     "end": "2025-04-08",
+     "name": "2025 tariff drawdown",
+     "start": "2025-02-20"
+    }
+   ],
+   "ewc_terms": "auto",
+   "fdr_q": 0.10000000000000001,
+   "influence_days": 5,
+   "min_regimes": 3,
+   "primary_family": ["XLU", "XLP", "XLV"],
+   "refit_every": 63,
+   "rolling_restarts": 4,
+   "rolling_window": 126,
+   "sb_mean_block": "auto",
+   "sb_resamples": 9999,
+   "selection_rule": "bic",
+   "sesoi": 0.10000000000000001
+  },
+  "experiment": {
+   "name": "ablation_gaussian"
+  },
+  "inference": {
+   "alignment": "posterior",
+   "boot_models": "analysis",
+   "boot_polish": false,
+   "max_excluded_share": 0.050000000000000003,
+   "n_boot": 1999,
+   "observed_information": true,
+   "robust": true,
+   "robust_terms": "auto"
+  },
+  "model": {
+   "cov_prior_days": 0.0,
+   "dynamics": "static",
+   "factor_block": true,
+   "k_values": [1, 2, 3, 4],
+   "nu_bounds": [2.0099999999999998, 200.0],
+   "nu_init": 10.0,
+   "residual_cov": "full",
+   "ridge": 0.001,
+   "scale_links": ["independent"],
+   "tails": "gaussian"
+  },
+  "report": {
+   "dpi": 200,
+   "figures_dir": "figures",
+   "highlight": ["XLK", "XLU", "XLE", "XLF"],
+   "model": "analysis",
+   "results_dir": "results"
+  }
+ },
+ "config_hash": "6a487030b4487d7f8f6163e2e38613da89786b916118139641369d41943bf909",
+ "data_id": "4545671ea4290bbc",
+ "git_commit": "2f3f2ab6744901072095337e8de037a0f0f571d3",
+ "panel_meta": {
+  "T": 1989,
+  "T_test": 416,
+  "T_train": 1573,
+  "columns": ["split", "Mkt-RF", "SMB", "HML", "RMW", "CMA", "RF", "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"],
+  "config_hash": "6a487030b4487d7f8f6163e2e38613da89786b916118139641369d41943bf909",
+  "crsp_vintage": "This file was created by using the 202609 CRSP database.",
+  "data_id": "4545671ea4290bbc",
+  "dropped_dates": [],
+  "experiment": "ablation_gaussian",
+  "qa": {
+   "details": {
+    "T": 1989,
+    "T_test": 416,
+    "T_train": 1573,
+    "calendar_only_factors": [],
+    "calendar_only_prices": [],
+    "coverage": {
+     "XLB": 1.0,
+     "XLC": 1.0,
+     "XLE": 1.0,
+     "XLF": 1.0,
+     "XLI": 1.0,
+     "XLK": 1.0,
+     "XLP": 1.0,
+     "XLRE": 1.0,
+     "XLU": 1.0,
+     "XLV": 1.0,
+     "XLY": 1.0
+    },
+    "daily_sd": {
+     "XLB": 1.3987884035364275,
+     "XLC": 1.4078971947157675,
+     "XLE": 2.0252049688056362,
+     "XLF": 1.4809120687511517,
+     "XLI": 1.3599020395595265,
+     "XLK": 1.7113262074988622,
+     "XLP": 0.99687023695588095,
+     "XLRE": 1.3887567854756389,
+     "XLU": 1.2978516874076185,
+     "XLV": 1.1159939227525479,
+     "XLY": 1.5273127244682763
+    },
+    "end": "2026-08-31",
+    "end_gap_days": 0,
+    "first": "2018-10-01",
+    "lag_corr": {
+     "+1": -0.12923773975159558,
+     "-1": -0.150441458279129,
+     "0": 0.95278053830536513
+    },
+    "large_moves": [
+     {
+      "date": "2020-03-09",
+      "excess": -20.150984417511754,
+      "ticker": "XLE"
+     },
+     {
+      "date": "2020-03-16",
+      "excess": -16.011178671722185,
+      "ticker": "XLRE"
+     },
+     {
+      "date": "2020-03-24",
+      "excess": 16.028126813095753,
+      "ticker": "XLE"
+     }
+    ],
+    "last": "2026-08-31",
+    "rf": {
+     "max": 0.02,
+     "mean": 0.011246857717445954,
+     "min": 0.0
+    },
+    "stale_runs": []
+   },
+   "fails": [],
+   "warnings": ["large moves: 3 daily excess returns above 15.0%"]
+  },
+  "raw_files": {
+   "etf_prices": {
+    "bar_size": "1 day",
+    "bytes": 224179,
+    "con_ids": {
+     "XLB": 4215200,
+     "XLC": 322317077,
+     "XLE": 4215217,
+     "XLF": 4215220,
+     "XLI": 4215227,
+     "XLK": 4215230,
+     "XLP": 4215210,
+     "XLRE": 209048377,
+     "XLU": 4215235,
+     "XLV": 4215205,
+     "XLY": 4215215
+    },
+    "downloaded_at": "2026-11-17T16:12:42+00:00",
+    "duration": "9 Y",
+    "file": "etf_close_20261117.parquet",
+    "first_date": "2017-11-20",
+    "first_needed": "2018-09-17",
+    "last_date": "2026-11-17",
+    "library": "ib_async 2.1.0",
+    "path": "data/raw/etf_close_20261117.parquet",
+    "primary_exchange": "ARCA",
+    "role": "etf_prices",
+    "rows": 2260,
+    "server_version": 178,
+    "sha256": "06ae0a4339010478ce94eac482ff8e65b91f3be0841b1b830e9b1ca3a0e63ad8",
+    "source": "Interactive Brokers TWS API through IB Gateway",
+    "tickers": ["XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"],
+    "use_rth": true,
+    "what_to_show": "ADJUSTED_LAST"
+   },
+   "french_factors": {
+    "bytes": 150489,
+    "downloaded_at": "2026-10-30T13:20:09+00:00",
+    "file": "ff5_daily_20261030.zip",
+    "library": "requests 2.34.2",
+    "path": "data/raw/ff5_daily_20261030.zip",
+    "role": "french_factors",
+    "sha256": "e58577223032aa45071a46686f7068900c371b516c9eb04e28e974c34264f84f",
+    "url": "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/F-F_Research_Data_5_Factors_2x3_daily_CSV.zip"
+   }
+  },
+  "raw_sha256": {
+   "etf_prices": "06ae0a4339010478ce94eac482ff8e65b91f3be0841b1b830e9b1ca3a0e63ad8",
+   "french_factors": "e58577223032aa45071a46686f7068900c371b516c9eb04e28e974c34264f84f"
+  },
+  "sources": {
+   "etf_prices": {
+    "first": "2017-11-20",
+    "last": "2026-11-17"
+   },
+   "french_factors": {
+    "first": "1963-07-01",
+    "last": "2026-09-30"
+   }
+  },
+  "window": {
+   "end": "2026-08-31",
+   "first": "2018-10-01",
+   "last": "2026-08-31",
+   "start": "2018-10-01",
+   "test_start": "2025-01-02"
+  }
+ },
+ "platform": {
+  "python": "3.12.3",
+  "system": "Windows-10-10.0.19045-SP0"
+ },
+ "schema_version": 7,
+ "steps": {
+  "bootstrap": {
+   "models": ["k2_independent"]
+  },
+  "evaluate": {
+   "m_a": "k2_independent",
+   "m_train": "k3_independent",
+   "rq1_exploratory": false,
+   "rq3_exploratory": false
+  },
+  "fit": {
+   "models": ["k1_independent", "k2_independent", "k3_independent", "k4_independent"]
+  }
+ },
+ "versions": {
+  "ib_async": "2.1.0",
+  "jax": "0.12.0",
+  "jaxlib": "0.12.0",
+  "numpy": "2.5.4",
+  "pandas": "3.0.6",
+  "pyarrow": "26.0.0",
+  "regime-beta": "0.1.0",
+  "scipy": "1.18.1"
+ }
+}

@@ -1,0 +1,376 @@
+{
+ "agreement": {
+  "misspecification": true,
+  "obs_boot_max": 1.0826432347152306,
+  "obs_boot_median": 0.83811873865751652,
+  "obs_boot_min": 0.43620163345951662,
+  "rob_obs_max": 3.5977032313885955,
+  "rob_obs_median": 1.3085535189395101,
+  "rob_obs_min": 0.83216666803216055
+ },
+ "app": [0.9994646500557075, 0.9983001159133601, 0.99766404951418197],
+ "bootstrap": {
+  "excluded_flag": true,
+  "excluded_reasons": {
+   "degenerate": 435,
+   "not converged": 0
+  },
+  "excluded_share": 0.21760880440220109,
+  "iterations_max": 1149,
+  "iterations_median": 24.0,
+  "model": "k3_independent",
+  "n_excluded": 435,
+  "n_objective_not_finite": 61,
+  "n_relabelled": 2,
+  "n_requested": 1999,
+  "schema_version": 7
+ },
+ "coherence": [
+  {
+   "difference": -0.026511047223819473,
+   "k1_capm_beta": 0.91712296645284797,
+   "static_capm_beta": 0.89061191922902849,
+   "ticker": "XLB"
+  },
+  {
+   "difference": -0.024816219729341782,
+   "k1_capm_beta": 0.97365706975469513,
+   "static_capm_beta": 0.94884085002535334,
+   "ticker": "XLC"
+  },
+  {
+   "difference": -0.095874013789324475,
+   "k1_capm_beta": 0.92019823306434145,
+   "static_capm_beta": 0.82432421927501698,
+   "ticker": "XLE"
+  },
+  {
+   "difference": -0.037830058470372685,
+   "k1_capm_beta": 0.9696439692941845,
+   "static_capm_beta": 0.93181391082381182,
+   "ticker": "XLF"
+  },
+  {
+   "difference": -0.011835672489230786,
+   "k1_capm_beta": 0.92968999030148969,
+   "static_capm_beta": 0.9178543178122589,
+   "ticker": "XLI"
+  },
+  {
+   "difference": 0.029411929842580786,
+   "k1_capm_beta": 1.2420143977212341,
+   "static_capm_beta": 1.2714263275638149,
+   "ticker": "XLK"
+  },
+  {
+   "difference": -0.047760027136846239,
+   "k1_capm_beta": 0.48035489345551097,
+   "static_capm_beta": 0.43259486631866473,
+   "ticker": "XLP"
+  },
+  {
+   "difference": -0.012381509371896637,
+   "k1_capm_beta": 0.71319842472989547,
+   "static_capm_beta": 0.70081691535799884,
+   "ticker": "XLRE"
+  },
+  {
+   "difference": -0.0099485644135330342,
+   "k1_capm_beta": 0.4932449920489379,
+   "static_capm_beta": 0.48329642763540487,
+   "ticker": "XLU"
+  },
+  {
+   "difference": -0.038811272353058701,
+   "k1_capm_beta": 0.65307799753920148,
+   "static_capm_beta": 0.61426672518614278,
+   "ticker": "XLV"
+  },
+  {
+   "difference": 0.01986669754346182,
+   "k1_capm_beta": 1.1090422590951887,
+   "static_capm_beta": 1.1289089566386505,
+   "ticker": "XLY"
+  }
+ ],
+ "durations": {
+  "estimate": [768.77366058323958, 118.89958289414798, 190.29505279270998],
+  "se_rob": [786.33000215849609, 61.313119791700387, 123.2028328734493]
+ },
+ "entropy": 0.0026827563454103927,
+ "episodes": [
+  {
+   "end": "2018-12-24",
+   "episode": "Q4 2018 sell-off",
+   "mean_smoothed": 4.0501958850605283e-05,
+   "n_days": 59,
+   "outside_sample": false,
+   "regime": 0,
+   "start": "2018-10-01",
+   "viterbi_share": 0.0
+  },
+  {
+   "end": "2018-12-24",
+   "episode": "Q4 2018 sell-off",
+   "mean_smoothed": 0.99954252538922406,
+   "n_days": 59,
+   "outside_sample": false,
+   "regime": 1,
+   "start": "2018-10-01",
+   "viterbi_share": 1.0
+  },
+  {
+   "end": "2018-12-24",
+   "episode": "Q4 2018 sell-off",
+   "mean_smoothed": 0.00041697265193632371,
+   "n_days": 59,
+   "outside_sample": false,
+   "regime": 2,
+   "start": "2018-10-01",
+   "viterbi_share": 0.0
+  },
+  {
+   "end": "2020-03-23",
+   "episode": "COVID crash",
+   "mean_smoothed": 1.2021866765477538e-07,
+   "n_days": 23,
+   "outside_sample": false,
+   "regime": 0,
+   "start": "2020-02-20",
+   "viterbi_share": 0.0
+  },
+  {
+   "end": "2020-03-23",
+   "episode": "COVID crash",
+   "mean_smoothed": 0.4642373536495632,
+   "n_days": 23,
+   "outside_sample": false,
+   "regime": 1,
+   "start": "2020-02-20",
+   "viterbi_share": 0.47826086956521741
+  },
+  {
+   "end": "2020-03-23",
+   "episode": "COVID crash",
+   "mean_smoothed": 0.5357625261317801,
+   "n_days": 23,
+   "outside_sample": false,
+   "regime": 2,
+   "start": "2020-02-20",
+   "viterbi_share": 0.52173913043478259
+  },
+  {
+   "end": "2022-10-12",
+   "episode": "2022 bear market",
+   "mean_smoothed": 9.9757100179711193e-07,
+   "n_days": 195,
+   "outside_sample": false,
+   "regime": 0,
+   "start": "2022-01-04",
+   "viterbi_share": 0.0
+  },
+  {
+   "end": "2022-10-12",
+   "episode": "2022 bear market",
+   "mean_smoothed": 0.35738494293153245,
+   "n_days": 195,
+   "outside_sample": false,
+   "regime": 1,
+   "start": "2022-01-04",
+   "viterbi_share": 0.35384615384615387
+  },
+  {
+   "end": "2022-10-12",
+   "episode": "2022 bear market",
+   "mean_smoothed": 0.6426140594974753,
+   "n_days": 195,
+   "outside_sample": false,
+   "regime": 2,
+   "start": "2022-01-04",
+   "viterbi_share": 0.64615384615384619
+  },
+  {
+   "end": "2025-04-08",
+   "episode": "2025 tariff drawdown",
+   "mean_smoothed": 0.97069789064855427,
+   "n_days": 34,
+   "outside_sample": false,
+   "regime": 0,
+   "start": "2025-02-20",
+   "viterbi_share": 0.97058823529411764
+  },
+  {
+   "end": "2025-04-08",
+   "episode": "2025 tariff drawdown",
+   "mean_smoothed": 0.029302057640158245,
+   "n_days": 34,
+   "outside_sample": false,
+   "regime": 1,
+   "start": "2025-02-20",
+   "viterbi_share": 0.029411764705882353
+  },
+  {
+   "end": "2025-04-08",
+   "episode": "2025 tariff drawdown",
+   "mean_smoothed": 5.1711293971923161e-08,
+   "n_days": 34,
+   "outside_sample": false,
+   "regime": 2,
+   "start": "2025-02-20",
+   "viterbi_share": 0.0
+  }
+ ],
+ "forecast_origins": {
+  "hmm_frozen": [
+   {
+    "certified": true,
+    "end": 1989,
+    "kept_previous": false,
+    "origin": 1573,
+    "reason": ""
+   }
+  ],
+  "hmm_rolling": [
+   {
+    "certified": true,
+    "end": 1636,
+    "kept_previous": false,
+    "origin": 1573,
+    "reason": ""
+   },
+   {
+    "certified": true,
+    "end": 1699,
+    "kept_previous": false,
+    "origin": 1636,
+    "reason": ""
+   },
+   {
+    "certified": true,
+    "end": 1762,
+    "kept_previous": false,
+    "origin": 1699,
+    "reason": ""
+   },
+   {
+    "certified": true,
+    "end": 1825,
+    "kept_previous": false,
+    "origin": 1762,
+    "reason": ""
+   },
+   {
+    "certified": true,
+    "end": 1888,
+    "kept_previous": false,
+    "origin": 1825,
+    "reason": ""
+   },
+   {
+    "certified": true,
+    "end": 1951,
+    "kept_previous": false,
+    "origin": 1888,
+    "reason": ""
+   },
+   {
+    "certified": true,
+    "end": 1989,
+    "kept_previous": false,
+    "origin": 1951,
+    "reason": ""
+   }
+  ],
+  "static_rolling": [
+   {
+    "certified": true,
+    "end": 1636,
+    "kept_previous": false,
+    "origin": 1573,
+    "reason": ""
+   },
+   {
+    "certified": true,
+    "end": 1699,
+    "kept_previous": false,
+    "origin": 1636,
+    "reason": ""
+   },
+   {
+    "certified": true,
+    "end": 1762,
+    "kept_previous": false,
+    "origin": 1699,
+    "reason": ""
+   },
+   {
+    "certified": true,
+    "end": 1825,
+    "kept_previous": false,
+    "origin": 1762,
+    "reason": ""
+   },
+   {
+    "certified": true,
+    "end": 1888,
+    "kept_previous": false,
+    "origin": 1825,
+    "reason": ""
+   },
+   {
+    "certified": true,
+    "end": 1951,
+    "kept_previous": false,
+    "origin": 1888,
+    "reason": ""
+   },
+   {
+    "certified": true,
+    "end": 1989,
+    "kept_previous": false,
+    "origin": 1951,
+    "reason": ""
+   }
+  ]
+ },
+ "model": "k3_independent",
+ "occupancy": [788.71016001164321, 608.77166929485304, 591.51817069351682],
+ "optimum_sensitivity": [],
+ "path_comparison": [
+  {
+   "correlation": 9.1326702130768895e-17,
+   "lag": 0.0,
+   "lag_correlation": -Infinity,
+   "mean_abs_diff": 0.12882069239184127,
+   "ticker": "XLK"
+  },
+  {
+   "correlation": NaN,
+   "lag": 0.0,
+   "lag_correlation": -Infinity,
+   "mean_abs_diff": 0.13867499244530779,
+   "ticker": "XLU"
+  },
+  {
+   "correlation": 6.6897712191949353e-17,
+   "lag": 0.0,
+   "lag_correlation": -Infinity,
+   "mean_abs_diff": 0.4165594930624778,
+   "ticker": "XLE"
+  },
+  {
+   "correlation": NaN,
+   "lag": 0.0,
+   "lag_correlation": -Infinity,
+   "mean_abs_diff": 0.13497049900386832,
+   "ticker": "XLF"
+  }
+ ],
+ "regime_source": {
+  "agreement": 0.52337858220211164,
+  "top_correlation": 0.40603050208179792
+ },
+ "ridge_influence": 9.7729323330877099e-05,
+ "schema_version": 7,
+ "viterbi_share": [0.39668174962292607, 0.30568124685771747, 0.29763700351935646]
+}

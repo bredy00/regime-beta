@@ -1,0 +1,142 @@
+{
+ "agreement": {
+  "misspecification": true,
+  "rob_obs_median": 1.3064027896077963
+ },
+ "app": [0.99858102024653272, 0.99834831910478583, 0.9988612439612049],
+ "bootstrap": null,
+ "durations": {
+  "estimate": [382.04853134211822, 266.8269071048972, 192.11618560239785],
+  "se_rob": [260.01876386743788, 137.67425690920544, 115.58472236756549]
+ },
+ "entropy": 0.0026801302110157814,
+ "episodes": [
+  {
+   "end": "2018-12-24",
+   "episode": "Q4 2018 sell-off",
+   "mean_smoothed": NaN,
+   "n_days": 0,
+   "outside_sample": true,
+   "regime": 0,
+   "start": "2018-10-01",
+   "viterbi_share": NaN
+  },
+  {
+   "end": "2018-12-24",
+   "episode": "Q4 2018 sell-off",
+   "mean_smoothed": NaN,
+   "n_days": 0,
+   "outside_sample": true,
+   "regime": 1,
+   "start": "2018-10-01",
+   "viterbi_share": NaN
+  },
+  {
+   "end": "2018-12-24",
+   "episode": "Q4 2018 sell-off",
+   "mean_smoothed": NaN,
+   "n_days": 0,
+   "outside_sample": true,
+   "regime": 2,
+   "start": "2018-10-01",
+   "viterbi_share": NaN
+  },
+  {
+   "end": "2020-03-23",
+   "episode": "COVID crash",
+   "mean_smoothed": 4.3316211205957011e-07,
+   "n_days": 23,
+   "outside_sample": false,
+   "regime": 0,
+   "start": "2020-02-20",
+   "viterbi_share": 0.0
+  },
+  {
+   "end": "2020-03-23",
+   "episode": "COVID crash",
+   "mean_smoothed": 0.39682933912817686,
+   "n_days": 23,
+   "outside_sample": false,
+   "regime": 1,
+   "start": "2020-02-20",
+   "viterbi_share": 0.39130434782608697
+  },
+  {
+   "end": "2020-03-23",
+   "episode": "COVID crash",
+   "mean_smoothed": 0.6031702277097134,
+   "n_days": 23,
+   "outside_sample": false,
+   "regime": 2,
+   "start": "2020-02-20",
+   "viterbi_share": 0.60869565217391308
+  },
+  {
+   "end": "2022-10-12",
+   "episode": "2022 bear market",
+   "mean_smoothed": 3.581635746715983e-06,
+   "n_days": 195,
+   "outside_sample": false,
+   "regime": 0,
+   "start": "2022-01-04",
+   "viterbi_share": 0.0
+  },
+  {
+   "end": "2022-10-12",
+   "episode": "2022 bear market",
+   "mean_smoothed": 0.36830923214803013,
+   "n_days": 195,
+   "outside_sample": false,
+   "regime": 1,
+   "start": "2022-01-04",
+   "viterbi_share": 0.36923076923076925
+  },
+  {
+   "end": "2022-10-12",
+   "episode": "2022 bear market",
+   "mean_smoothed": 0.63168718621622677,
+   "n_days": 195,
+   "outside_sample": false,
+   "regime": 2,
+   "start": "2022-01-04",
+   "viterbi_share": 0.63076923076923075
+  },
+  {
+   "end": "2025-04-08",
+   "episode": "2025 tariff drawdown",
+   "mean_smoothed": 0.88036065025854304,
+   "n_days": 34,
+   "outside_sample": false,
+   "regime": 0,
+   "start": "2025-02-20",
+   "viterbi_share": 0.88235294117647056
+  },
+  {
+   "end": "2025-04-08",
+   "episode": "2025 tariff drawdown",
+   "mean_smoothed": 1.6651177214151853e-07,
+   "n_days": 34,
+   "outside_sample": false,
+   "regime": 1,
+   "start": "2025-02-20",
+   "viterbi_share": 0.0
+  },
+  {
+   "end": "2025-04-08",
+   "episode": "2025 tariff drawdown",
+   "mean_smoothed": 0.11963918322968464,
+   "n_days": 34,
+   "outside_sample": false,
+   "regime": 2,
+   "start": "2025-02-20",
+   "viterbi_share": 0.11764705882352941
+  }
+ ],
+ "model": "k3_independent",
+ "occupancy": [778.62833803650199, 548.45762231655704, 598.91403964694462],
+ "optimum_sensitivity": [],
+ "regime_source": null,
+ "ridge_influence": 0.00011040550392921145,
+ "schema_version": 7,
+ "viterbi_share": [0.40446521287642784, 0.28504672897196259, 0.31048805815160957]
+}

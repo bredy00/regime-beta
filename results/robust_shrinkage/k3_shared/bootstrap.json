@@ -1,0 +1,16 @@
+{
+ "excluded_flag": true,
+ "excluded_reasons": {
+  "degenerate": 429,
+  "not converged": 0
+ },
+ "excluded_share": 0.21460730365182593,
+ "iterations_max": 1437,
+ "iterations_median": 21.0,
+ "model": "k3_shared",
+ "n_excluded": 429,
+ "n_objective_not_finite": 0,
+ "n_relabelled": 2,
+ "n_requested": 1999,
+ "schema_version": 7
+}
