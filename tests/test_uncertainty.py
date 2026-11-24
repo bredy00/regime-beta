@@ -207,6 +207,18 @@ def test_robust_intervals_cover(design: str) -> None:  # T34
 # --- I3: bootstrap, alignment, decisions (T19, T20, T36, T42, T47) -------------------------
 
 
+def test_exclusion_reasons_follow_the_spec() -> None:
+    # SPEC 6.4: "not converged" means em_max_iter was reached; 6.9: a fit whose objective is not
+    # finite is degenerate. The bootstrap once counted refits that broke down as not converged
+    # (948 replicates of robust_three_factors, none at the iteration cap).
+    nan, inf = float("nan"), float("inf")
+    assert bootstrap.exclusion_reason(nan, converged=False) == "degenerate"
+    assert bootstrap.exclusion_reason(-inf, converged=False) == "degenerate"
+    assert bootstrap.exclusion_reason(inf, converged=True) == "degenerate"
+    assert bootstrap.exclusion_reason(-15000.0, converged=False) == "not converged"
+    assert bootstrap.exclusion_reason(-15000.0, converged=True) == ""  # then the 6.9 check
+
+
 def similar_regimes_fit() -> tuple[PanelArrays, em.FitResult]:
     """K = 3 with regimes 1 and 2 of nearly equal market variance but different loadings."""
     spec = ModelSpec(K=3, N=3, F=2)

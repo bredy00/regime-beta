@@ -38,6 +38,10 @@ def test_fit_bootstrap_and_evaluate_write_valid_artifacts(tmp_path: Path) -> Non
     for model in run.boot_models(cfg, table):
         boot = artifacts.read_json(out / model / "bootstrap.json")
         assert boot["n_requested"] == cfg.inference.n_boot
+        reasons = boot["excluded_reasons"]
+        assert set(reasons) == {"degenerate", "not converged"}
+        assert sum(reasons.values()) == boot["n_excluded"]
+        assert 0 <= boot["n_objective_not_finite"] <= reasons["degenerate"]
         draws = artifacts.read_csv(out / model / "estimates.csv")
         kept = boot["n_requested"] - boot["n_excluded"]
         if kept > 1:

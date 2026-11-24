@@ -178,12 +178,16 @@ def bootstrap(cfg: Config) -> Path:
                 "excluded_share": share,
                 "excluded_flag": share > cfg.inference.max_excluded_share,
                 "excluded_reasons": result.reasons or {},
+                "n_objective_not_finite": result.n_objective_not_finite,
                 "iterations_median": float(np.median(its)) if its.size else None,
                 "iterations_max": int(its.max()) if its.size else None,
             },
         )  # fmt: skip
+        why = result.reasons or {}
         print(f"bootstrap: {model}: {len(draws)} of {result.n_requested} replicates kept, "
-              f"{result.n_relabelled} relabelled")  # fmt: skip
+              f"{result.n_relabelled} relabelled; excluded: {why.get('degenerate', 0)} "
+              f"degenerate ({result.n_objective_not_finite} with an objective that broke down), "
+              f"{why.get('not converged', 0)} not converged")  # fmt: skip
     artifacts.write_inputs(cfg, "bootstrap", did)
     artifacts.update_manifest(cfg, "bootstrap", {"models": models})
     artifacts.record_timing(cfg, "bootstrap", time.perf_counter() - started)

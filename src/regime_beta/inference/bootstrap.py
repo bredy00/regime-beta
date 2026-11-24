@@ -37,6 +37,18 @@ class BootstrapResult(NamedTuple):
     n_relabelled: int
     reasons: dict[str, int] | None = None  # excluded replicates: "not converged", "degenerate"
     iterations: np.ndarray | None = None  # EM iterations of every replicate, in order
+    n_objective_not_finite: int = 0  # degenerate replicates whose EM objective broke down
+
+
+def exclusion_reason(objective: float, converged: bool) -> str:
+    """Why a replicate's EM refit is excluded before its estimate is checked for degeneracy
+    (SPEC 7.4): "degenerate" when its objective stopped being finite (6.9), "not converged"
+    when it reached em_max_iter without meeting em_tol (6.4), otherwise "". run_batch stops
+    a run whose objective breaks down without marking it converged, so the objective must be
+    checked first: counting those runs as not converged was a bug."""
+    if not np.isfinite(objective):
+        return "degenerate"
+    return "" if converged else "not converged"
 
 
 class Decision(NamedTuple):
@@ -161,7 +173,9 @@ def bootstrap(
     Replicate r uses key_for(est.seed, BOOTSTRAP, K, link_id, r) and has the fit's sample
     length. Refits run EM batched over replicates to em_tol without restarts; with
     boot_polish each is polished. Non-converged and degenerate replicates are excluded and
-    counted; the rest are aligned (inf.alignment) and relabelled where needed."""
+    counted (exclusion_reason; a refit whose objective breaks down is degenerate, and is also
+    counted in n_objective_not_finite); the rest are aligned (inf.alignment) and relabelled
+    where needed."""
     spec = fit.spec
     n = int(fit.diagnostics.get("n_days", panel.T))
     link_id = 0 if spec.scale_link == "independent" else 1
@@ -181,7 +195,7 @@ def bootstrap(
         raise ValueError(f"unknown alignment {inf.alignment!r}")
 
     replicates: list[Params] = []
-    excluded = relabelled = 0
+    excluded = relabelled = not_finite = 0
     reasons = {"not converged": 0, "degenerate": 0}
     iterations: list[int] = []
     for start in range(0, inf.n_boot, BOOT_BATCH):
@@ -211,14 +225,13 @@ def bootstrap(
                 params_i = rep.params
                 one = jax.tree.map(lambda x: x[None], params_i)
                 gamma_i = np.asarray(_gamma_on(one, F_obs, Y_obs, spec=spec)[0])
-            reason = (
-                "not converged" if not runs.converged[i]
-                else "degenerate" if refine.degeneracy(rep, est)
-                else ""
-            )  # fmt: skip
+            reason = exclusion_reason(float(runs.objective[i]), bool(runs.converged[i]))
+            if not reason and refine.degeneracy(rep, est):
+                reason = "degenerate"
             if reason:
                 excluded += 1
                 reasons[reason] += 1
+                not_finite += int(not np.isfinite(runs.objective[i]))
                 continue
             if se_coords is None and not np.isfinite(gamma_i).all():
                 raise ValueError(
@@ -236,7 +249,7 @@ def bootstrap(
                 params_i = permute(params_i, perm)
             replicates.append(params_i)
     return BootstrapResult(
-        replicates, inf.n_boot, excluded, relabelled, reasons, np.asarray(iterations)
+        replicates, inf.n_boot, excluded, relabelled, reasons, np.asarray(iterations), not_finite
     )
 
 

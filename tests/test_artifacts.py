@@ -105,7 +105,13 @@ def test_contract_keys_of_paths() -> None:
 def test_checksums_cover_every_artifact_but_timings(tmp_path: Path) -> None:  # T37
     out = tmp_path / "results"
     artifacts.write_text(out / "tables.md", "| a |\n")
-    artifacts.write_json(out / "k3_shared" / "bootstrap.json", {"n": 1})
+    boot = {  # every key of the bootstrap.json contract
+        "model": "k3_shared", "n_requested": 19, "n_excluded": 0, "n_relabelled": 0,
+        "excluded_share": 0.0, "excluded_flag": False,
+        "excluded_reasons": {"degenerate": 0, "not converged": 0},
+        "n_objective_not_finite": 0, "iterations_median": 20.0, "iterations_max": 30,
+    }  # fmt: skip
+    artifacts.write_json(out / "k3_shared" / "bootstrap.json", boot)
     artifacts.write_json(out / "timings.json", {"steps": {}})
     first = artifacts.write_checksums(out).read_text(encoding="ascii")
     assert [line.split("  ")[1] for line in first.splitlines()] == [

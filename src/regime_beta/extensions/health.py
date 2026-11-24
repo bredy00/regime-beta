@@ -174,7 +174,11 @@ def numerical_checks(est: object, seed: int = 500) -> list[Check]:
         inf = InferenceConfig(True, True, "auto", 19, False, "analysis", 0.05, "posterior")
         result = bootstrap(state["fit"], panel, small, inf)
         share = result.n_excluded / result.n_requested
-        return share <= 0.05, f"{result.n_requested - result.n_excluded} of 19 kept"
+        why = result.reasons or {}
+        return share <= 0.05, (
+            f"{result.n_requested - result.n_excluded} of 19 kept "
+            f"({why.get('degenerate', 0)} degenerate, {why.get('not converged', 0)} not converged)"
+        )
 
     return [
         _run("procedures", "small-EM, polish, Newton, certificate", "certified", fit),
