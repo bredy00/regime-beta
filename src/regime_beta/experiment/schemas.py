@@ -105,12 +105,10 @@ JSON_KEYS: dict[str, tuple[str, ...]] = {
         "platform", "git_commit",
     ),
     "{model}/params.json": ("schema_version", "model", "params", "fixed", "certificate"),
-    # n_objective_not_finite (2026-11-24) is written by every bootstrap since; it joins this
-    # tuple once R4 has rewritten the bootstrap.json files made before it
     "{model}/bootstrap.json": (
         "schema_version", "model", "n_requested", "n_excluded", "n_relabelled",
-        "excluded_share", "excluded_flag", "excluded_reasons", "iterations_median",
-        "iterations_max",
+        "excluded_share", "excluded_flag", "excluded_reasons", "n_objective_not_finite",
+        "iterations_median", "iterations_max",
     ),
     "{model}/diagnostics.json": (
         "schema_version", "occupancy", "durations", "app", "entropy", "episodes",

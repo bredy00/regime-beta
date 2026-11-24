@@ -102,9 +102,12 @@ def test_contract_keys_of_paths() -> None:
     assert artifacts.contract_key(Path("results/default/selection.csv")) == "selection.csv"
 
 
-def test_checksums_cover_every_artifact_but_timings(tmp_path: Path) -> None:  # T37
+def test_checksums_cover_every_artifact_but_timings_and_health(tmp_path: Path) -> None:  # T37
+    # health.csv records this machine's memory, disk, working tree and times, and every health
+    # run rewrites it, so checksumming it broke verify of default_extensions (2026-11-24)
     out = tmp_path / "results"
     artifacts.write_text(out / "tables.md", "| a |\n")
+    artifacts.write_text(out / "health.csv", "area,status\nenvironment,PASS\n")
     boot = {  # every key of the bootstrap.json contract
         "model": "k3_shared", "n_requested": 19, "n_excluded": 0, "n_relabelled": 0,
         "excluded_share": 0.0, "excluded_flag": False,
@@ -120,8 +123,19 @@ def test_checksums_cover_every_artifact_but_timings(tmp_path: Path) -> None:  # 
     ]
     assert artifacts.verify_checksums(out) == []
     artifacts.write_json(out / "timings.json", {"steps": {"fit": 1}})  # times may change
+    artifacts.write_text(out / "health.csv", "area,status\nenvironment,WARN\n")  # so may health
     assert artifacts.verify_checksums(out) == []
     assert artifacts.write_checksums(out).read_text(encoding="ascii") == first
     artifacts.write_text(out / "tables.md", "| b |\n")
     artifacts.write_text(out / "extra.md", "new\n")
     assert artifacts.verify_checksums(out) == ["extra.md", "tables.md"]
+
+
+def test_verify_skips_health_in_an_older_checksum_list(tmp_path: Path) -> None:
+    # checksum lists written before health.csv was excluded still name it
+    out = tmp_path / "results"
+    artifacts.write_text(out / "tables.md", "| a |\n")
+    listed = artifacts.write_checksums(out).read_text(encoding="ascii")
+    (out / artifacts.CHECKSUMS).write_text(listed + "0" * 64 + "  health.csv\n", encoding="ascii")
+    artifacts.write_text(out / "health.csv", "area,status\nenvironment,PASS\n")
+    assert artifacts.verify_checksums(out) == []

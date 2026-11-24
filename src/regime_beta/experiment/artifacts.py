@@ -23,7 +23,9 @@ from regime_beta.experiment.schemas import CSV_COLUMNS, JSON_KEYS, validate_fram
 SCHEMA_VERSION = 7
 FLOAT_FORMAT = "%.17g"  # round-trips float64 exactly
 CHECKSUMS = "checksums.sha256"
-TIMINGS = "timings.json"  # the only artifact allowed to differ between identical runs
+TIMINGS = "timings.json"  # step times: allowed to differ between identical runs
+HEALTH = "health.csv"  # health checks: this machine's memory, disk, working tree and times
+VOLATILE = (TIMINGS, HEALTH)  # never checksummed: a rerun or a health check may change them
 INPUTS_DIR = "inputs"  # inputs/<step>.json for fit, bootstrap, evaluate and report
 MANIFEST = "manifest.json"
 MODEL_DIR = re.compile(r"^k[0-9]+_(independent|shared)$")
@@ -253,7 +255,8 @@ def record_timing(cfg: Config, step: str, seconds: float) -> None:
 
 
 def write_checksums(results_dir: Path) -> Path:
-    """SHA-256 of every artifact except TIMINGS and CHECKSUMS itself, sorted by path. PLAN R4."""
+    """SHA-256 of every artifact except the VOLATILE ones and CHECKSUMS itself, sorted by path.
+    PLAN R4."""
     results_dir = Path(results_dir)
     lines = [f"{digest}  {rel}" for rel, digest in sorted(_digests(results_dir).items())]
     path = results_dir / CHECKSUMS
@@ -262,11 +265,11 @@ def write_checksums(results_dir: Path) -> Path:
 
 
 def _digests(results_dir: Path) -> dict[str, str]:
-    """SHA-256 of every file under results_dir except TIMINGS and CHECKSUMS, by POSIX path."""
+    """SHA-256 of every file under results_dir except VOLATILE and CHECKSUMS, by POSIX path."""
     out = {}
     for path in results_dir.rglob("*"):
         rel = path.relative_to(results_dir).as_posix()
-        if path.is_file() and rel not in (TIMINGS, CHECKSUMS):
+        if path.is_file() and rel not in (*VOLATILE, CHECKSUMS):
             out[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
     return out
 
@@ -274,7 +277,8 @@ def _digests(results_dir: Path) -> dict[str, str]:
 def verify_checksums(results_dir: Path) -> list[str]:
     """Paths whose current SHA-256 differs from CHECKSUMS (empty list: all match). PLAN R4, T37.
 
-    A file missing on either side counts as changed."""
+    A file missing on either side counts as changed. VOLATILE files are skipped even where an
+    older CHECKSUMS lists them (health.csv was checksummed before 2026-11-24)."""
     results_dir = Path(results_dir)
     path = results_dir / CHECKSUMS
     if not path.exists():
@@ -282,7 +286,8 @@ def verify_checksums(results_dir: Path) -> list[str]:
     recorded = {}
     for line in path.read_text(encoding="ascii").splitlines():
         digest, rel = line.split("  ", 1)
-        recorded[rel] = digest
+        if rel not in VOLATILE:
+            recorded[rel] = digest
     current = _digests(results_dir)
     every = set(recorded) | set(current)
     return sorted(rel for rel in every if recorded.get(rel) != current.get(rel))
