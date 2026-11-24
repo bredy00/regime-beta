@@ -207,6 +207,45 @@ def test_robust_intervals_cover(design: str) -> None:  # T34
 # --- I3: bootstrap, alignment, decisions (T19, T20, T36, T42, T47) -------------------------
 
 
+@pytest.mark.parametrize("max_iter", [400, 12])  # 12: some runs stop at the cap, not converged
+def test_run_pool_ends_every_run_where_run_batch_does(max_iter: int) -> None:
+    # D11: in fixed batches every lane waits for the batch's slowest run; the pool gives a lane
+    # that finishes the next run. Each run must still end exactly where run_batch leaves it.
+    spec = ModelSpec(K=2, N=3, F=2)
+    truth = random_params(spec, seed=162)
+    start = random_params(spec, seed=163)  # away from the truth, so the runs differ in length
+    lanes, n_runs, days = 4, 11, 200
+    sims = [simulate.simulate(truth, spec, days, key_for(162, TEST, r)) for r in range(n_runs)]
+    F_all = jnp.stack([s[0] for s in sims])
+    Y_all = jnp.stack([s[1] for s in sims])
+    mask = jnp.ones(days)
+
+    def chunk(c: int) -> tuple[jax.Array, jax.Array]:  # padded with the last run, as the bootstrap
+        ids = list(range(c * lanes, min(n_runs, (c + 1) * lanes)))
+        rows = jnp.asarray(ids + [ids[-1]] * (lanes - len(ids)))
+        return F_all[rows], Y_all[rows]
+
+    pooled = em.run_pool(start, n_runs, chunk, mask, spec, None, max_iter, 1e-10, lanes)
+    batch_steps = 0
+    for c in range(-(-n_runs // lanes)):
+        F_c, Y_c = chunk(c)
+        starts = jax.tree.map(lambda x: jnp.broadcast_to(x, (lanes, *x.shape)), start)
+        runs = em.run_batch(starts, F_c, Y_c, mask, spec, None, max_iter, 1e-10)
+        batch_steps += int(runs.iterations.max()) + 1
+        for i, r in enumerate(range(c * lanes, min(n_runs, (c + 1) * lanes))):
+            assert pooled.iterations[r] == runs.iterations[i]
+            assert pooled.converged[r] == runs.converged[i]
+            assert np.array_equal(pooled.objective[r], runs.objective[i], equal_nan=True)
+            same = jax.tree.map(
+                lambda a, b, i=i: np.array_equal(np.asarray(a), np.asarray(b)[i]),
+                pooled.params[r], runs.params,
+            )  # fmt: skip
+            assert all(jax.tree.leaves(same)), r
+    assert pooled.steps <= batch_steps
+    if max_iter == 12:
+        assert not pooled.converged.all()  # the cap was reached
+
+
 def test_exclusion_reasons_follow_the_spec() -> None:
     # SPEC 6.4: "not converged" means em_max_iter was reached; 6.9: a fit whose objective is not
     # finite is degenerate. The bootstrap once counted refits that broke down as not converged
