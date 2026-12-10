@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import NamedTuple
@@ -393,6 +394,107 @@ def run_batch(
         params = _where_runs(active, new, params)
         iterations += active
     return BatchRuns(params, np.where(failed, np.nan, obj), iterations, converged)
+
+
+class PoolRuns(NamedTuple):
+    """EM runs that went through the lanes of run_pool, in run order."""
+
+    params: list[Params]  # final parameters of every run
+    objective: np.ndarray  # penalised objective at params; NaN for a run that broke down
+    iterations: np.ndarray
+    converged: np.ndarray
+    steps: int  # batched EM steps the pool took
+
+
+def run_pool(
+    start: Params,
+    n_runs: int,
+    chunk: Callable[[int], tuple[jax.Array, jax.Array]],
+    mask: jax.Array,
+    spec: ModelSpec,
+    sigma0: PooledScale | None,
+    max_iter: int,
+    tol: float,
+    lanes: int,
+) -> PoolRuns:
+    """EM from start for n_runs runs, each with its own data, through `lanes` vectorised slots.
+
+    In fixed batches (run_batch) every slot idles until its batch's slowest run ends; here a
+    slot whose run ends takes the next run at once (bootstrap replicates, D11 of the 17 November
+    fixes). chunk(c) returns the data of runs c * lanes to c * lanes + lanes - 1 with a leading
+    axis of `lanes`, the last chunk padded. Each run meets the stopping rules of run_batch at the
+    same evaluations, in a batch of the same shape, so it ends where run_batch leaves it: a
+    finite objective that changed by less than tol in relative terms (converged), max_iter
+    updates (not converged), or an objective that is not finite (NaN objective). A drop larger
+    than DESCENT_TOL in relative terms raises EMDescentError."""
+    objective = np.full(n_runs, np.nan)
+    iterations = np.zeros(n_runs, dtype=np.int64)
+    converged = np.zeros(n_runs, dtype=bool)
+    final: list[Params | None] = [None] * n_runs
+    run_of = np.full(lanes, -1)  # the run in each lane, -1 when the lane is idle
+    step_of = np.zeros(lanes, dtype=np.int64)  # updates applied to the lane's run so far
+    prev = np.full(lanes, np.nan)
+    begin = jax.tree.map(lambda x: jnp.broadcast_to(x, (lanes, *x.shape)), start)
+    params = begin
+    F_pool, Y_pool = chunk(0)
+    loaded = (0, F_pool, Y_pool)
+    first = min(lanes, n_runs)
+    run_of[:first] = np.arange(first)
+    next_run = first
+
+    def fill(free: np.ndarray) -> None:
+        """Give the next runs to the free lanes, each from its start and on its own data."""
+        nonlocal next_run, loaded, F_pool, Y_pool, params
+        idx, rows_f, rows_y = [], [], []
+        for j in free:
+            if next_run >= n_runs:
+                break
+            c, row = divmod(next_run, lanes)
+            if loaded[0] != c:
+                loaded = (c, *chunk(c))
+            idx.append(int(j))
+            rows_f.append(loaded[1][row])
+            rows_y.append(loaded[2][row])
+            run_of[j], step_of[j], prev[j] = next_run, 0, np.nan
+            next_run += 1
+        if idx:
+            where = jnp.asarray(idx)
+            F_pool = F_pool.at[where].set(jnp.stack(rows_f))
+            Y_pool = Y_pool.at[where].set(jnp.stack(rows_y))
+            params = _where_runs(np.isin(np.arange(lanes), idx), begin, params)
+
+    steps = 0
+    while (run_of >= 0).any():
+        live = run_of >= 0
+        new, obj = em_step_data_batch(params, F_pool, Y_pool, mask, sigma0, spec=spec)
+        obj = np.asarray(obj)
+        steps += 1
+        broken = live & ~np.isfinite(obj)
+        later = live & ~broken & (step_of > 0)
+        dropped = later & (obj < prev - DESCENT_TOL * np.abs(prev))
+        if dropped.any():
+            j = int(np.flatnonzero(dropped)[0])
+            raise EMDescentError(
+                f"the EM objective of {spec.name} dropped from {prev[j]:.17g} to {obj[j]:.17g} "
+                f"at iteration {step_of[j]} of run {run_of[j]}; every step is an exact "
+                "maximiser, so this is a bug (SPEC 6.4)"
+            )
+        done = later & (np.abs(obj - prev) < tol * np.abs(prev))
+        capped = live & ~broken & ~done & (step_of == max_iter)
+        ending = broken | done | capped
+        for j in np.flatnonzero(ending):
+            r = int(run_of[j])
+            final[r] = jax.tree.map(lambda x, j=j: x[j], params)
+            objective[r] = np.nan if broken[j] else obj[j]
+            iterations[r] = step_of[j]
+            converged[r] = bool(done[j])
+        going = live & ~ending
+        params = _where_runs(going, new, params)
+        prev = np.where(going, obj, prev)
+        step_of = step_of + going
+        run_of[ending] = -1
+        fill(np.flatnonzero(ending))
+    return PoolRuns(final, objective, iterations, converged, steps)  # type: ignore[arg-type]
 
 
 def day_mask(T: int, n_days: int | None = None) -> jax.Array:

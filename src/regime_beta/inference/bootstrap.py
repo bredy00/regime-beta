@@ -16,7 +16,7 @@ from regime_beta.config import EstimationConfig, InferenceConfig
 from regime_beta.core.arrays import PanelArrays
 from regime_beta.core.keys import BOOTSTRAP, key_for
 from regime_beta.inference import refine
-from regime_beta.inference.em import FitResult, e_step, run_batch
+from regime_beta.inference.em import FitResult, e_step, run_pool
 from regime_beta.inference.information import free_index, observed_information
 from regime_beta.model.likelihood import PooledScale, smoothed_gamma
 from regime_beta.model.params import Params, block_slices, permute, to_unconstrained
@@ -168,14 +168,16 @@ def bootstrap(
     sigma0: PooledScale | None = None,
 ) -> BootstrapResult:
     """Simulate exactly from the fit (uniform S_1; conditional on F without the factor block),
-    refit warm-started, align, exclude degenerate replicates (SPEC 7.4). PLAN I3.
+    refit warm-started through a pool of lanes (em.run_pool), align, exclude degenerate
+    replicates (SPEC 7.4). PLAN I3.
 
     Replicate r uses key_for(est.seed, BOOTSTRAP, K, link_id, r) and has the fit's sample
-    length. Refits run EM batched over replicates to em_tol without restarts; with
-    boot_polish each is polished. Non-converged and degenerate replicates are excluded and
-    counted (exclusion_reason; a refit whose objective breaks down is degenerate, and is also
-    counted in n_objective_not_finite); the rest are aligned (inf.alignment) and relabelled
-    where needed."""
+    length. Refits run EM to em_tol without restarts in BOOT_BATCH vectorised lanes, a lane
+    taking the next replicate as soon as its own ends, so no lane waits for a slow one; each
+    refit ends exactly where a fixed batch would leave it. With boot_polish each is polished.
+    Non-converged and degenerate replicates are excluded and counted (exclusion_reason; a
+    refit whose objective breaks down is degenerate, and is also counted in
+    n_objective_not_finite); the rest are aligned (inf.alignment) and relabelled where needed."""
     spec = fit.spec
     n = int(fit.diagnostics.get("n_days", panel.T))
     link_id = 0 if spec.scale_link == "independent" else 1
@@ -197,19 +199,27 @@ def bootstrap(
     replicates: list[Params] = []
     excluded = relabelled = not_finite = 0
     reasons = {"not converged": 0, "degenerate": 0}
-    iterations: list[int] = []
-    for start in range(0, inf.n_boot, BOOT_BATCH):
-        ids = list(range(start, min(inf.n_boot, start + BOOT_BATCH)))
+
+    def chunk(c: int) -> tuple[list[int], jax.Array, jax.Array]:
+        """Replicates c * BOOT_BATCH onwards, simulated together; the last chunk is padded."""
+        ids = list(range(c * BOOT_BATCH, min(inf.n_boot, (c + 1) * BOOT_BATCH)))
         padded = ids + [ids[-1]] * (BOOT_BATCH - len(ids))
         keys = jnp.stack([key_for(est.seed, BOOTSTRAP, spec.K, link_id, r) for r in padded])
         F_b, Y_b, _ = _simulate_batch(fit.params, keys, F_given, spec=spec, days=n)
-        starts = jax.tree.map(lambda x: jnp.broadcast_to(x, (BOOT_BATCH, *x.shape)), fit.params)
-        runs = run_batch(starts, F_b, Y_b, mask, spec, sigma0, est.em_max_iter, est.em_tol)
-        post, obj = _own_fits(runs.params, F_b, Y_b, mask, sigma0, spec=spec)
-        gamma_orig = np.asarray(_gamma_on(runs.params, F_obs, Y_obs, spec=spec))
-        iterations += [int(v) for v in runs.iterations[: len(ids)]]
+        return ids, F_b, Y_b
+
+    pool = run_pool(
+        fit.params, inf.n_boot, lambda c: chunk(c)[1:], mask, spec, sigma0, est.em_max_iter,
+        est.em_tol, BOOT_BATCH,
+    )  # fmt: skip
+    for c in range(-(-inf.n_boot // BOOT_BATCH)):
+        ids, F_b, Y_b = chunk(c)
+        rows = ids + [ids[-1]] * (BOOT_BATCH - len(ids))
+        stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *[pool.params[r] for r in rows])
+        post, obj = _own_fits(stacked, F_b, Y_b, mask, sigma0, spec=spec)
+        gamma_orig = np.asarray(_gamma_on(stacked, F_obs, Y_obs, spec=spec))
         for i in range(len(ids)):
-            params_i = _take(runs.params, i)
+            params_i = _take(stacked, i)
             rep = FitResult(
                 spec, params_i, float(post.loglik[i]), float(obj[i]), _take(post, i), None, None,
                 {"n_days": n},
@@ -225,13 +235,14 @@ def bootstrap(
                 params_i = rep.params
                 one = jax.tree.map(lambda x: x[None], params_i)
                 gamma_i = np.asarray(_gamma_on(one, F_obs, Y_obs, spec=spec)[0])
-            reason = exclusion_reason(float(runs.objective[i]), bool(runs.converged[i]))
+            r = ids[i]
+            reason = exclusion_reason(float(pool.objective[r]), bool(pool.converged[r]))
             if not reason and refine.degeneracy(rep, est):
                 reason = "degenerate"
             if reason:
                 excluded += 1
                 reasons[reason] += 1
-                not_finite += int(not np.isfinite(runs.objective[i]))
+                not_finite += int(not np.isfinite(pool.objective[r]))
                 continue
             if se_coords is None and not np.isfinite(gamma_i).all():
                 raise ValueError(
@@ -249,7 +260,7 @@ def bootstrap(
                 params_i = permute(params_i, perm)
             replicates.append(params_i)
     return BootstrapResult(
-        replicates, inf.n_boot, excluded, relabelled, reasons, np.asarray(iterations), not_finite
+        replicates, inf.n_boot, excluded, relabelled, reasons, pool.iterations, not_finite
     )
 
 
