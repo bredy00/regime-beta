@@ -16,7 +16,7 @@ Stop at each of these and wait for Tuna's explicit go (`docs/START.md` says what
 4. After the first real fit (I6), with the smoke expectations of Day 5, the selection table, BIC's choice and the analysis model.
 5. Before tagging v1.0.0 (R4), with the README results.
 
-Stop as well whenever a locked decision looks wrong (CLAUDE.md, rule 2), and at the end of each day give a short report: tasks done, tests passing, anything that worried you, what comes next.
+Stop as well whenever a locked decision looks wrong (amendments go in SPEC section 15), and at the end of each day give a short report: tasks done, tests passing, anything that worried you, what comes next.
 
 Status on 2026-11-04: IB Gateway has not reached IBKR's servers since 2026-10-30, so D6's real fetch, D7 and checkpoint 3 wait for it. On the owner's instruction the offline tasks of Days 2 to 7 go ahead in order meanwhile, tested on simulated data; every step that needs the real panel (the real fetch, the first real fit, the real evaluation, the robustness runs, the README results and the release) waits for the data.
 

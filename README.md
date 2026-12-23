@@ -2,7 +2,7 @@
 
 Do sector betas change with the state of the market? This repository fits a hidden Markov model with one market regime shared by the eleven S&P 500 sector ETFs. Inside each regime it estimates their Fama–French five-factor loadings and CAPM betas, with certified optima, standard errors that stay honest when the model is wrong, and a locked, pre-registered evaluation.
 
-Status: Stage 1 in progress, target v1.0.0. Design in [docs/SPEC.md](docs/SPEC.md) (version 7), build order in [docs/PLAN.md](docs/PLAN.md), and how to start the build with Claude Code in [docs/START.md](docs/START.md). The pre-registration is the git tag `prereg-v7`, and `prereg.lock` makes any later change to a decision or an experiment visible. After the first download the lock also records the SHA-256 of the raw data, so the data cannot be fetched again once results are known without an amendment saying so.
+Status: Stage 1 in progress, target v1.0.0. Design in [docs/SPEC.md](docs/SPEC.md) (version 7), and build order in [docs/PLAN.md](docs/PLAN.md). The pre-registration is the git tag `prereg-v7`, and `prereg.lock` makes any later change to a decision or an experiment visible. After the first download the lock also records the SHA-256 of the raw data, so the data cannot be fetched again once results are known without an amendment saying so.
 
 ## Questions
 
